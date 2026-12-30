@@ -142,14 +142,20 @@ struct SenseHomeWidgetBackgroundModifier: ViewModifier {
     }
 }
 
-@main
-struct SenseHomeWidgetBundle: WidgetBundle {
-    var body: some Widget {
+struct SenseHomeWidget: Widget {
+    var body: some WidgetConfiguration {
         StaticConfiguration(kind: "SenseHomeWidget", provider: SenseHomeWidgetProvider()) { entry in
             SenseHomeWidgetEntryView(entry: entry)
         }
         .configurationDisplayName("温湿家室内环境")
         .description("查看室内温湿度、室外天气与房间摘要。")
         .supportedFamilies([.systemSmall, .systemMedium])
+    }
+}
+
+@main
+struct SenseHomeWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        SenseHomeWidget()
     }
 }
