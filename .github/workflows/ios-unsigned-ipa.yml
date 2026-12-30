@@ -1,0 +1,107 @@
+name: iOS Unsigned IPA
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      include_widget:
+        description: 'Include SenseHomeWidget extension'
+        type: boolean
+        default: true
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Select Xcode project configuration
+        env:
+          INPUT_INCLUDE_WIDGET: ${{ inputs.include_widget }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          INCLUDE_WIDGET="true"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_INCLUDE_WIDGET" = "false" ]; then
+            INCLUDE_WIDGET="false"
+            cp project-nowidget.yml project.yml
+          fi
+          echo "INCLUDE_WIDGET=$INCLUDE_WIDGET" >> "$GITHUB_ENV"
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run unit tests on available iPhone simulator
+        run: |
+          set -euo pipefail
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"
+          UDID=$(python3 - <<'PY'
+          import json, os
+          data = json.load(open(os.path.join(os.environ['RUNNER_TEMP'], 'simulators.json')))
+          phones = []
+          for runtime, devices in data.get('devices', {}).items():
+              if 'iOS' not in runtime:
+                  continue
+              for device in devices:
+                  if device.get('isAvailable') and device.get('name', '').startswith('iPhone'):
+                      phones.append(device)
+          exact = [d for d in phones if d['name'] == 'iPhone 16']
+          chosen = (exact or phones)[0] if (exact or phones) else None
+          if not chosen:
+              raise SystemExit('No available iPhone simulator found')
+          print(chosen['udid'])
+          PY
+          )
+          echo "Testing on simulator UDID: $UDID"
+          xcodebuild test -project SenseHome.xcodeproj -scheme SenseHome -destination "platform=iOS Simulator,id=$UDID" CODE_SIGNING_ALLOWED=NO
+
+      - name: Build unsigned Release app for iOS
+        run: |
+          set -euo pipefail
+          xcodebuild build -project SenseHome.xcodeproj -scheme SenseHome -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/SenseHome.app"
+          test -d "$APP_PATH"
+          rm -rf Payload SenseHome-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/SenseHome.app
+          if [ "$INCLUDE_WIDGET" = "true" ]; then
+            test -d Payload/SenseHome.app/PlugIns/SenseHomeWidget.appex
+          fi
+          find Payload -type d -name '_CodeSignature' -prune -exec rm -rf {} +
+          find Payload -name 'embedded.mobileprovision' -delete
+          zip -r -9 SenseHome-unsigned.ipa Payload
+          ls -lh SenseHome-unsigned.ipa
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SenseHome-unsigned-ipa
+          path: SenseHome-unsigned.ipa
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release for version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: SenseHome-unsigned.ipa

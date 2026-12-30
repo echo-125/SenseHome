@@ -1,0 +1,10 @@
+SenseHome.xcodeproj/
+build/
+DerivedData/
+Payload/
+*.ipa
+*.xcresult
+.DS_Store
+tmp/
+__pycache__/
+*.pyc
