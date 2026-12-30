@@ -16,9 +16,19 @@ struct WidgetSensorSummary: Codable, Equatable, Identifiable {
     var deviceKey: String
     var name: String
     var room: String
-    var temperatureC: Double
-    var humidityPercent: Double
-    var batteryPercent: Int
+    var temperatureC: Double?
+    var humidityPercent: Double?
+    var batteryPercent: Int?
+
+    init(deviceKey: String, name: String, room: String,
+         temperatureC: Double? = nil, humidityPercent: Double? = nil, batteryPercent: Int? = nil) {
+        self.deviceKey = deviceKey
+        self.name = name
+        self.room = room
+        self.temperatureC = temperatureC
+        self.humidityPercent = humidityPercent
+        self.batteryPercent = batteryPercent
+    }
 }
 
 struct WidgetSnapshot: Codable, Equatable {

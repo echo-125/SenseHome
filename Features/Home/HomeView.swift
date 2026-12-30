@@ -4,6 +4,7 @@ struct HomeView: View {
     @EnvironmentObject private var store: DeviceStore
     @EnvironmentObject private var ble: BLEManager
     @EnvironmentObject private var weather: WeatherService
+    @EnvironmentObject private var settings: SettingsStore
 
     @State private var selectedRoom = "全部"
     @State private var showNewRoomAlert = false
@@ -13,7 +14,9 @@ struct HomeView: View {
     @State private var showWeatherCity = false
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
-    private var baseRooms: [String] { ["全部", "客厅", "卧室", "书房"] + store.rooms.filter { !["客厅", "卧室", "书房"].contains($0) } }
+    private var baseRooms: [String] {
+        ["全部", "客厅", "卧室", "书房"] + store.rooms.filter { !["客厅", "卧室", "书房"].contains($0) }
+    }
     private var filteredDevices: [SensorDevice] {
         store.sortedDevices.filter { selectedRoom == "全部" || $0.room == selectedRoom }
     }
@@ -24,9 +27,14 @@ struct HomeView: View {
                 Color.senseCanvas.ignoresSafeArea()
                 ScrollView {
                     LazyVStack(spacing: 14) {
-                        IndoorOutdoorWeatherCard(weather: weather, primary: store.primaryDevice) {
-                            showWeatherCity = true
-                        }
+                        IndoorOutdoorWeatherCard(
+                            weather: settings.weatherSettings.cachedWeather,
+                            isLoading: settings.isWeatherLoading,
+                            errorMessage: settings.weatherError,
+                            primary: store.primaryDevice,
+                            onCityTap: { showWeatherCity = true },
+                            onRefresh: { weather.forceRefresh() }
+                        )
                         roomFilterBar
 
                         if filteredDevices.isEmpty {
@@ -37,7 +45,7 @@ struct HomeView: View {
                                     NavigationLink {
                                         DeviceDetailView(deviceKey: device.deviceKey)
                                     } label: {
-                                        SensorCardView(device: device)
+                                        SensorCardView(device: device, rule: settings.alertRule(for: device.deviceKey))
                                     }
                                     .buttonStyle(.plain)
                                     .contextMenu {
@@ -83,7 +91,7 @@ struct HomeView: View {
                     try? await Task.sleep(nanoseconds: 600_000_000)
                 }
             }
-            .navigationTitle("温湿家")
+            .navigationTitle("SenseHome")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     NavigationLink {
@@ -164,9 +172,42 @@ struct HomeView: View {
 }
 
 struct IndoorOutdoorWeatherCard: View {
-    @ObservedObject var weather: WeatherService
+    let weather: OutdoorWeather?
+    let isLoading: Bool
+    let errorMessage: String?
     let primary: SensorDevice?
     let onCityTap: () -> Void
+    let onRefresh: () -> Void
+
+    private var indoor: SensorReading? { primary?.lastReading }
+
+    private var comparisonText: String? {
+        guard let indoor = indoor, let weather = weather else { return nil }
+        var parts: [String] = []
+        if let indoorTemp = indoor.temperatureC {
+            parts.append(deltaSummary(indoor: indoorTemp, outdoor: weather.temperatureC))
+        }
+        if let indoorHumidity = indoor.humidityPercent {
+            let delta = indoorHumidity - weather.humidityPercent
+            if abs(delta) < 1 {
+                parts.append("湿度接近")
+            } else if delta > 0 {
+                parts.append("湿度偏高 \(Int(delta.rounded()))%")
+            } else {
+                parts.append("湿度偏低 \(Int((-delta).rounded()))%")
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var ventilation: VentilationAdvice {
+        EnvironmentMath.ventilationAdvice(
+            indoorTemperatureC: indoor?.temperatureC,
+            indoorHumidityPercent: indoor?.humidityPercent,
+            outdoorTemperatureC: weather?.temperatureC,
+            outdoorHumidityPercent: weather?.humidityPercent
+        )
+    }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -174,19 +215,17 @@ struct IndoorOutdoorWeatherCard: View {
                 Button(action: onCityTap) {
                     HStack(spacing: 4) {
                         Image(systemName: "location.fill")
-                        Text(weather.currentWeather?.cityName ?? "选择城市")
+                        Text(weather?.cityName ?? "选择城市")
                             .fontWeight(.semibold)
                         Image(systemName: "chevron.right").font(.caption2)
                     }
                     .font(.subheadline).foregroundColor(.primary)
                 }
                 Spacer()
-                if weather.isLoading {
+                if isLoading {
                     ProgressView().scaleEffect(0.8)
                 }
-                Button {
-                    weather.forceRefresh()
-                } label: {
+                Button(action: onRefresh) {
                     Image(systemName: "arrow.clockwise").font(.subheadline)
                 }
                 .accessibilityLabel("刷新天气")
@@ -195,18 +234,18 @@ struct IndoorOutdoorWeatherCard: View {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 5) {
                     Label("室外天气", systemImage: "sun.max.fill").font(.caption).foregroundColor(.orange)
-                    if let w = weather.currentWeather {
+                    if let weather = weather {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(String(format: "%.1f°", w.temperatureC))
-                                .font(.system(size: 34, weight: .bold, design: .rounded))
-                            Image(systemName: w.symbolName).font(.title3).foregroundColor(.orange)
+                            Text(String(format: "%.1f°", weather.temperatureC))
+                                .font(.system(size: 34, weight: .bold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.7)
+                            Image(systemName: weather.symbolName).font(.title3).foregroundColor(.orange)
                         }
-                        Text("\(w.description) · 湿度 \(Int(w.humidityPercent.rounded()))%").font(.caption).foregroundColor(.secondary)
-                        Text("最高 \(String(format: "%.0f", w.maxTemperatureC))° / 最低 \(String(format: "%.0f", w.minTemperatureC))°")
+                        Text("\(weather.description) · 湿度 \(Int(weather.humidityPercent.rounded()))%").font(.caption).foregroundColor(.secondary)
+                        Text("最高 \(String(format: "%.0f", weather.maxTemperatureC))° / 最低 \(String(format: "%.0f", weather.minTemperatureC))°")
                             .font(.caption2).foregroundColor(.secondary)
                     } else {
-                        Text("--.-°").font(.system(size: 34, weight: .bold))
-                        Text(weather.lastError ?? "下拉或点击刷新获取天气").font(.caption).foregroundColor(.secondary).lineLimit(2)
+                        Text("--").font(.system(size: 34, weight: .bold))
+                        Text(errorMessage ?? "下拉或点击刷新获取天气").font(.caption).foregroundColor(.secondary).lineLimit(2)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -215,13 +254,21 @@ struct IndoorOutdoorWeatherCard: View {
 
                 VStack(alignment: .leading, spacing: 5) {
                     Label("主室内 · \(primary?.room ?? "室内")", systemImage: "house.fill").font(.caption).foregroundColor(.green).lineLimit(1)
-                    if let r = primary?.lastReading {
-                        Text(String(format: "%.1f°C", r.temperatureC))
-                            .font(.system(size: 32, weight: .bold, design: .rounded)).minimumScaleFactor(0.8)
-                        Text(String(format: "室内湿度 %.1f%%", r.humidityPercent)).font(.caption).foregroundColor(.secondary)
+                    if let indoor = indoor {
+                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                            if let temp = indoor.temperatureC {
+                                Text(String(format: "%.1f", temp))
+                                    .font(.system(size: 32, weight: .bold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.7)
+                                Text("°C").font(.caption.weight(.medium)).foregroundColor(.secondary).lineLimit(1)
+                            } else {
+                                Text("--").font(.system(size: 32, weight: .bold))
+                            }
+                        }
+                        Text("室内湿度 \(indoor.humidityPercent.map { String(format: "%.1f%%", $0) } ?? "--")")
+                            .font(.caption).foregroundColor(.secondary)
                         Text(primary?.displayName ?? "").font(.caption2).foregroundColor(.secondary).lineLimit(1)
                     } else {
-                        Text("--.-°").font(.system(size: 34, weight: .bold))
+                        Text("--").font(.system(size: 34, weight: .bold))
                         Text("等待主传感器数据").font(.caption).foregroundColor(.secondary)
                     }
                 }
@@ -229,56 +276,69 @@ struct IndoorOutdoorWeatherCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if let indoor = primary?.lastReading?.temperatureC, let outdoor = weather.currentWeather?.temperatureC {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.left.right.circle.fill").font(.caption)
-                    Text(comparisonText(indoor: indoor, outdoor: outdoor, indoorHumidity: primary?.lastReading?.humidityPercent ?? 0, outdoorHumidity: weather.currentWeather?.humidityPercent ?? 0))
-                        .font(.caption).lineLimit(1).minimumScaleFactor(0.85)
-                    Spacer(minLength: 0)
+            if comparisonText != nil || weather != nil || indoor != nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let comparisonText = comparisonText {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.left.right.circle.fill").font(.caption)
+                            Text(comparisonText).font(.caption).lineLimit(2)
+                        }
+                        .foregroundColor(.green)
+                    }
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: ventilation.symbolName).font(.caption)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(ventilation.text).font(.caption.weight(.medium))
+                            if let indoorAH = ventilation.indoorAbsoluteHumidity, let outdoorAH = ventilation.outdoorAbsoluteHumidity {
+                                Text(String(format: "绝对湿度 室内 %.1f · 室外 %.1f g/m³", indoorAH, outdoorAH))
+                                    .font(.caption2).foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    .foregroundColor(.green)
                 }
-                .foregroundColor(.green)
-                .padding(.horizontal, 10).padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10).padding(.vertical, 8)
                 .background(Color.green.opacity(0.09))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             }
         }
         .senseCardStyle()
     }
-
-    private func comparisonText(indoor: Double, outdoor: Double, indoorHumidity: Double, outdoorHumidity: Double) -> String {
-        let humidityDelta = indoorHumidity - outdoorHumidity
-        let humText: String
-        if abs(humidityDelta) < 1 { humText = "湿度接近" }
-        else if humidityDelta > 0 { humText = "湿度偏高 \(Int(humidityDelta.rounded()))%" }
-        else { humText = "湿度偏低 \(Int((-humidityDelta).rounded()))%" }
-        return "\(deltaSummary(indoor: indoor, outdoor: outdoor)) · \(humText)"
-    }
 }
 
 struct SensorCardView: View {
     let device: SensorDevice
+    let rule: DeviceAlertConfig
+
+    private var reading: SensorReading? { device.lastReading }
+    private var triggers: [AlertTrigger] {
+        guard let reading = reading else { return [] }
+        return AlertEvaluator.evaluate(reading: reading, config: rule)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Image(systemName: device.protocolName == SensorProtocolName.bthome ? "sensor.fill" : "thermometer.medium")
+                Image(systemName: protocolIcon(device.protocolName))
                     .font(.caption).foregroundColor(.secondary)
                 Text(device.protocolName)
                     .font(.system(size: 9, weight: .semibold))
                     .padding(.horizontal, 5).padding(.vertical, 2)
                     .background(Color.green.opacity(0.1)).foregroundColor(.green)
                     .clipShape(Capsule())
+                    .lineLimit(1)
                 Spacer(minLength: 2)
-                if let reading = device.lastReading {
+                if let reading {
                     SignalBarsView(rssi: reading.rssi)
                     Image(systemName: batterySymbolName(reading.batteryPercent))
                         .font(.caption2).foregroundColor(.secondary)
                 }
             }
 
-            if let reading = device.lastReading, reading.batteryMv > 3600 {
+            if let mv = reading?.batteryMv, mv > 3600 {
                 HStack(spacing: 3) {
-                    Text(String(format: "%.1fV", Double(reading.batteryMv) / 1000) + " ⚠")
+                    Text(String(format: "%.1fV", Double(mv) / 1000) + " ⚠")
                         .font(.caption2.weight(.bold)).foregroundColor(.white)
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(Color.orange).clipShape(Capsule())
@@ -287,19 +347,36 @@ struct SensorCardView: View {
                 }
             }
 
+            let alertPills = triggers.filter { $0.kind != .highVoltage }
+            if !alertPills.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(Array(alertPills.prefix(2))) { trigger in
+                            Text(trigger.shortTitle)
+                                .font(.system(size: 9, weight: .semibold))
+                                .padding(.horizontal, 5).padding(.vertical, 2)
+                                .background(alertColor(trigger.kind).opacity(0.14))
+                                .foregroundColor(alertColor(trigger.kind))
+                                .clipShape(Capsule())
+                        }
+                    }
+                }
+            }
+
             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                if let r = device.lastReading {
-                    Text(String(format: "%.1f", r.temperatureC))
-                        .font(.system(size: 34, weight: .bold, design: .rounded)).minimumScaleFactor(0.75)
-                    Text("°C").font(.subheadline.weight(.medium)).foregroundColor(.secondary)
+                if let temp = reading?.temperatureC {
+                    Text(String(format: "%.1f", temp))
+                        .font(.system(size: 34, weight: .bold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.7)
+                    Text("°C").font(.subheadline.weight(.medium)).foregroundColor(.secondary).lineLimit(1)
                 } else {
-                    Text("--.-").font(.system(size: 32, weight: .bold)).foregroundColor(.secondary)
+                    Text("--")
+                        .font(.system(size: 34, weight: .bold, design: .rounded)).foregroundColor(.secondary)
                 }
             }
             HStack {
                 Text("湿度").font(.caption).foregroundColor(.secondary)
                 Spacer()
-                Text(device.lastReading.map { String(format: "%.1f%%", $0.humidityPercent) } ?? "--%")
+                Text(reading?.humidityPercent.map { String(format: "%.1f%%", $0) } ?? "--")
                     .font(.subheadline.weight(.semibold)).foregroundColor(.blue)
             }
 
@@ -314,14 +391,38 @@ struct SensorCardView: View {
                 HStack {
                     Text(device.room).font(.caption2).foregroundColor(.secondary)
                     Spacer()
-                    if let r = device.lastReading {
-                        let comfort = ComfortStatus.evaluate(temp: r.temperatureC, humidity: r.humidityPercent)
-                        Text(comfort.word).font(.caption2.weight(.medium)).foregroundColor(comfort.color)
+                    let comfort = ComfortStatus.evaluate(temp: reading?.temperatureC, humidity: reading?.humidityPercent)
+                    Text(comfort.word).font(.caption2.weight(.medium)).foregroundColor(comfort.color)
+                }
+                if let reading = reading, let offline = EnvironmentMath.offlineText(lastUpdate: reading.timestamp) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "wifi.slash")
+                        Text(offline).lineLimit(1)
                     }
+                    .font(.caption2).foregroundColor(.orange)
                 }
             }
         }
         .senseCardStyle()
+    }
+
+    private func protocolIcon(_ protocolName: String) -> String {
+        switch protocolName {
+        case SensorProtocolName.bthome: return "sensor.fill"
+        case SensorProtocolName.miBeacon: return "dot.radiowaves.left.and.right"
+        case SensorProtocolName.qingping: return "aqi.medium"
+        case SensorProtocolName.switchBot: return "switch.2"
+        default: return "thermometer.medium"
+        }
+    }
+
+    private func alertColor(_ kind: AlertKind) -> Color {
+        switch kind {
+        case .highTemp, .lowBattery: return .red
+        case .lowTemp, .highVoltage: return .orange
+        case .highHumidity: return .blue
+        case .lowHumidity: return .orange
+        }
     }
 }
 
@@ -348,7 +449,10 @@ struct EditDeviceSheet: View {
                     }
                     TextField("或输入自定义房间", text: $room)
                 }
-                Section { LabeledContent("协议", value: device.protocolName); LabeledContent("设备标识", value: device.deviceKey) }
+                Section {
+                    LabeledContent("协议", value: device.protocolName)
+                    LabeledContent("设备标识", value: device.deviceKey)
+                }
             }
             .navigationTitle("编辑设备")
             .navigationBarTitleDisplayMode(.inline)
@@ -380,10 +484,14 @@ struct RawPacketSheet: View {
                     Section("解析结果") {
                         LabeledContent("设备键", value: reading.deviceKey)
                         LabeledContent("MAC", value: reading.macAddress.isEmpty ? "无（使用 UUID）" : reading.macAddress)
-                        LabeledContent("温度", value: String(format: "%.2f °C", reading.temperatureC))
-                        LabeledContent("湿度", value: String(format: "%.2f %%", reading.humidityPercent))
-                        LabeledContent("电压", value: "\(reading.batteryMv) mV")
+                        LabeledContent("温度", value: reading.temperatureC.map { String(format: "%.2f °C", $0) } ?? "--")
+                        LabeledContent("湿度", value: reading.humidityPercent.map { String(format: "%.2f %%", $0) } ?? "--")
+                        LabeledContent("电压", value: reading.batteryMv.map { "\($0) mV" } ?? "--")
+                        LabeledContent("电量", value: reading.batteryPercent.map { "\($0) %" } ?? "--")
                         LabeledContent("RSSI", value: "\(reading.rssi) dBm")
+                        if reading.isEncrypted {
+                            LabeledContent("加密", value: "是（已跳过数值解析）")
+                        }
                     }
                 }
             }
@@ -397,6 +505,7 @@ struct RawPacketSheet: View {
 struct WeatherCitySheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var weather: WeatherService
+    @EnvironmentObject private var settings: SettingsStore
     @State private var query = ""
     @State private var results: [CitySearchResult] = []
     @State private var searching = false
@@ -404,6 +513,15 @@ struct WeatherCitySheet: View {
     var body: some View {
         NavigationView {
             List {
+                Section("当前设置") {
+                    LabeledContent("定位方式", value: settings.weatherSettings.mode == .gps ? "GPS 定位" : "手动城市")
+                    if let city = settings.weatherSettings.manualCity {
+                        LabeledContent("手动城市", value: "\(city.name) · \(city.latitude.formatted()), \(city.longitude.formatted())")
+                    }
+                    if let name = settings.weatherSettings.lastGPSName {
+                        LabeledContent("最近定位", value: name)
+                    }
+                }
                 Section("定位") {
                     Button {
                         weather.requestGPSLocation()

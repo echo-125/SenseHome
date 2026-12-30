@@ -29,10 +29,17 @@ final class DecoderTests: XCTestCase {
         let reading = try PVVXDecoder().decode(data: data, serviceUUID: "181A", fallbackID: "CB-UUID")
         XCTAssertEqual(reading.macAddress, "AA:BB:CC:DD:EE:FF")
         XCTAssertEqual(reading.deviceKey, "AA:BB:CC:DD:EE:FF")
-        XCTAssertEqual(reading.temperatureC, 23.45, accuracy: 0.0001)
-        XCTAssertEqual(reading.humidityPercent, 56.2, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(reading.temperatureC), 23.45, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(reading.humidityPercent), 56.2, accuracy: 0.0001)
         XCTAssertEqual(reading.batteryPercent, 85)
         XCTAssertEqual(reading.batteryMv, 2980)
+        XCTAssertNil(reading.pressureHpa)
+        XCTAssertNil(reading.illuminanceLux)
+        XCTAssertNil(reading.co2Ppm)
+        XCTAssertNil(reading.tvocUgM3)
+        XCTAssertNil(reading.pm25UgM3)
+        XCTAssertNil(reading.motionDetected)
+        XCTAssertNil(reading.windowOpen)
         XCTAssertEqual(reading.counter, 7)
         XCTAssertEqual(reading.flags, 1)
         XCTAssertEqual(reading.protocolName, "PVVX")
@@ -45,7 +52,7 @@ final class DecoderTests: XCTestCase {
         bytes[6] = 0x1E
         bytes[7] = 0xFB
         let neg = try PVVXDecoder().decode(data: Data(bytes), serviceUUID: "0x181A", fallbackID: "X")
-        XCTAssertEqual(neg.temperatureC, -12.5, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(neg.temperatureC), -12.5, accuracy: 0.0001)
 
         let decoder = PVVXDecoder()
         for length in [0, 10, 14] {
@@ -67,10 +74,12 @@ final class DecoderTests: XCTestCase {
         let reading = try decoder.decode(data: data, serviceUUID: "181A", fallbackID: "CB-UUID")
         XCTAssertEqual(reading.macAddress, "A4:C1:38:AA:CC:78")
         XCTAssertEqual(reading.deviceKey, "A4:C1:38:AA:CC:78")
-        XCTAssertEqual(reading.temperatureC, 23.4, accuracy: 0.0001)
-        XCTAssertEqual(reading.humidityPercent, 56, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(reading.temperatureC), 23.4, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(reading.humidityPercent), 56, accuracy: 0.0001)
         XCTAssertEqual(reading.batteryPercent, 92)
         XCTAssertEqual(reading.batteryMv, 3012)
+        XCTAssertNil(reading.pressureHpa)
+        XCTAssertNil(reading.co2Ppm)
         XCTAssertEqual(reading.counter, 9)
         XCTAssertEqual(reading.flags, 0)
         XCTAssertEqual(reading.protocolName, "ATC")
@@ -91,7 +100,7 @@ final class DecoderTests: XCTestCase {
         negBytes[6] = 0xFF
         negBytes[7] = 0x85
         let neg = try decoder.decode(data: Data(negBytes), serviceUUID: "181A", fallbackID: "X")
-        XCTAssertEqual(neg.temperatureC, -12.3, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(neg.temperatureC), -12.3, accuracy: 0.0001)
     }
 
     // MARK: - BTHome v2
@@ -102,14 +111,25 @@ final class DecoderTests: XCTestCase {
         let reading = try decoder.decode(data: data, serviceUUID: "FCD2", fallbackID: "CB-UUID-1234")
         XCTAssertEqual(reading.counter, 7)
         XCTAssertEqual(reading.batteryPercent, 85)
-        XCTAssertEqual(reading.temperatureC, 23.45, accuracy: 0.0001)
-        XCTAssertEqual(reading.humidityPercent, 56.2, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(reading.temperatureC), 23.45, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(reading.humidityPercent), 56.2, accuracy: 0.0001)
         XCTAssertEqual(reading.batteryMv, 3000)
+        XCTAssertNil(reading.pressureHpa)
+        XCTAssertNil(reading.illuminanceLux)
+        XCTAssertNil(reading.co2Ppm)
+        XCTAssertNil(reading.tvocUgM3)
+        XCTAssertNil(reading.pm25UgM3)
+        XCTAssertNil(reading.motionDetected)
+        XCTAssertNil(reading.windowOpen)
         XCTAssertEqual(reading.deviceKey, "CB-UUID-1234")
         XCTAssertEqual(reading.protocolName, "BTHome")
+        XCTAssertEqual(reading.name, "BTHome")
         XCTAssertFalse(reading.isEncrypted)
         XCTAssertTrue(decoder.canDecode(serviceData: ["FCD2": data], localName: nil))
         XCTAssertTrue(decoder.canDecode(serviceData: ["0xfcd2": data], localName: nil))
+
+        let named = try decoder.decode(data: data, serviceUUID: "FCD2", fallbackID: "CB-UUID-1234", localName: "RoomSensor")
+        XCTAssertEqual(named.name, "RoomSensor")
     }
 
     func testBTHomeAlternateScalesUnknownTruncatedVersionAndEncrypted() throws {
@@ -117,17 +137,35 @@ final class DecoderTests: XCTestCase {
 
         // 0x45 temp Int16LE * 0.1 (-12.3 C -> -123 = 0xFF85 -> LE 85 FF), 0x2E humidity UInt8 (42)
         let alt = try decoder.decode(data: makeData("404585FF2E2A"), serviceUUID: "FCD2", fallbackID: "F1")
-        XCTAssertEqual(alt.temperatureC, -12.3, accuracy: 0.0001)
-        XCTAssertEqual(alt.humidityPercent, 42, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(alt.temperatureC), -12.3, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(alt.humidityPercent), 42, accuracy: 0.0001)
+        XCTAssertNil(alt.batteryPercent)
+        XCTAssertNil(alt.batteryMv)
+        XCTAssertEqual(alt.counter, 0)
+        XCTAssertNil(alt.pressureHpa)
 
         // Known counter followed by unknown object ID 0xEE (not in dictionary) -> safe break
         let unknown = try decoder.decode(data: makeData("400007EE0102"), serviceUUID: "FCD2", fallbackID: "F1")
         XCTAssertEqual(unknown.counter, 7)
+        XCTAssertNil(unknown.batteryPercent)
+        XCTAssertNil(unknown.temperatureC)
+        XCTAssertNil(unknown.humidityPercent)
+        XCTAssertNil(unknown.batteryMv)
 
-        // Known temp object truncated (claims 2 bytes, only 1 left) -> safe break without crash
+        // Battery 7 followed by unknown object 0x29 -> safe break, nothing defaulted to zero
         let truncated = try decoder.decode(data: makeData("40010729"), serviceUUID: "FCD2", fallbackID: "F1")
         XCTAssertEqual(truncated.batteryPercent, 7)
-        XCTAssertEqual(truncated.temperatureC, 0, accuracy: 0.0001)
+        XCTAssertNil(truncated.temperatureC)
+        XCTAssertNil(truncated.humidityPercent)
+        XCTAssertNil(truncated.batteryMv)
+        XCTAssertNil(truncated.pressureHpa)
+
+        // Known temperature object 0x02 claims 2 bytes but only 1 remains -> safe break
+        let truncatedTemp = try decoder.decode(data: makeData("40010702BF"), serviceUUID: "FCD2", fallbackID: "F1")
+        XCTAssertEqual(truncatedTemp.batteryPercent, 7)
+        XCTAssertNil(truncatedTemp.temperatureC)
+        XCTAssertNil(truncatedTemp.humidityPercent)
+        XCTAssertNil(truncatedTemp.batteryMv)
 
         // Non-v2 header throws unsupportedVersion
         XCTAssertThrowsError(try decoder.decode(data: makeData("00070155"), serviceUUID: "FCD2", fallbackID: "F1")) { error in
@@ -137,16 +175,30 @@ final class DecoderTests: XCTestCase {
         }
         XCTAssertThrowsError(try decoder.decode(data: makeData("20070155"), serviceUUID: "FCD2", fallbackID: "F1"))
 
-        // Encrypted header 0x41 returns isEncrypted with numeric fields zeroed
+        // Encrypted header 0x41 returns isEncrypted with every metric nil
         let encrypted = try decoder.decode(data: makeData("41DEADBEEF"), serviceUUID: "FCD2", fallbackID: "CB-ENC")
         XCTAssertTrue(encrypted.isEncrypted)
         XCTAssertEqual(encrypted.flags, 0x41)
         XCTAssertEqual(encrypted.deviceKey, "CB-ENC")
         XCTAssertEqual(encrypted.macAddress, "")
-        XCTAssertEqual(encrypted.temperatureC, 0)
-        XCTAssertEqual(encrypted.humidityPercent, 0)
-        XCTAssertEqual(encrypted.batteryPercent, 0)
-        XCTAssertEqual(encrypted.batteryMv, 0)
+        XCTAssertEqual(encrypted.name, "BTHome")
+        XCTAssertEqual(encrypted.counter, 0)
+        XCTAssertNil(encrypted.temperatureC)
+        XCTAssertNil(encrypted.humidityPercent)
+        XCTAssertNil(encrypted.batteryPercent)
+        XCTAssertNil(encrypted.batteryMv)
+        XCTAssertNil(encrypted.pressureHpa)
+        XCTAssertNil(encrypted.illuminanceLux)
+        XCTAssertNil(encrypted.co2Ppm)
+        XCTAssertNil(encrypted.tvocUgM3)
+        XCTAssertNil(encrypted.pm25UgM3)
+        XCTAssertNil(encrypted.motionDetected)
+        XCTAssertNil(encrypted.windowOpen)
+
+        // Encrypted payload with localName keeps the advertised name
+        let encryptedNamed = try decoder.decode(data: makeData("41DEADBEEF"), serviceUUID: "FCD2", fallbackID: "CB-ENC", localName: "EncSensor")
+        XCTAssertEqual(encryptedNamed.name, "EncSensor")
+        XCTAssertTrue(encryptedNamed.isEncrypted)
     }
 
     // MARK: - Custom field types and rules
@@ -190,10 +242,12 @@ final class DecoderTests: XCTestCase {
         let payload = makeData("00FA640058C20B")
         let decoder = CustomRuleDecoder(rule: rule)
         let reading = try decoder.decode(data: payload, serviceUUID: "FFF0", fallbackID: "DEV-1")
-        XCTAssertEqual(reading.temperatureC, 26, accuracy: 0.0001)
-        XCTAssertEqual(reading.humidityPercent, 52, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(reading.temperatureC), 26, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(reading.humidityPercent), 52, accuracy: 0.0001)
         XCTAssertEqual(reading.batteryPercent, 88)
         XCTAssertEqual(reading.batteryMv, 3000)
+        XCTAssertNil(reading.co2Ppm)
+        XCTAssertNil(reading.motionDetected)
         XCTAssertEqual(reading.deviceKey, "DEV-1")
         XCTAssertEqual(reading.macAddress, "")
         XCTAssertEqual(reading.protocolName, "自定义")
@@ -265,6 +319,64 @@ final class DecoderTests: XCTestCase {
         let bth = try XCTUnwrap(registry.decode(serviceData: ["FCD2": bthData], localName: "BTHome_01", peripheralID: "CB-BTH"))
         XCTAssertEqual(bth.protocolName, "BTHome")
         XCTAssertEqual(bth.deviceKey, "CB-BTH")
+        XCTAssertEqual(bth.name, "BTHome_01")
+
+        // Builtin MiBeacon via "FE95" and normalized "0xfe95" -> MAC deviceKey, rssi applied
+        let miData = makeData("70005B050A33221138C1A4201234041002EB00")
+        for key in ["FE95", "0xfe95", "0000FE95-0000-1000-8000-00805F9B34FB"] {
+            let mi = try XCTUnwrap(registry.decode(serviceData: [key: miData], localName: nil, peripheralID: "CB-MI", rssi: -61))
+            XCTAssertEqual(mi.protocolName, "MiBeacon")
+            XCTAssertEqual(mi.deviceKey, "A4:C1:38:11:22:33")
+            XCTAssertEqual(mi.macAddress, "A4:C1:38:11:22:33")
+            XCTAssertEqual(try XCTUnwrap(mi.temperatureC), 23.5, accuracy: 0.0001)
+            XCTAssertNil(mi.humidityPercent)
+            XCTAssertEqual(mi.rssi, -61)
+        }
+
+        // Builtin MiBeacon encrypted -> reading returned (not dropped), all metrics nil, rssi applied
+        let miEncrypted = try XCTUnwrap(registry.decode(serviceData: ["FE95": makeData("0800DEADBEEF")], localName: nil, peripheralID: "CB-MI-ENC", rssi: -77))
+        XCTAssertTrue(miEncrypted.isEncrypted)
+        XCTAssertEqual(miEncrypted.protocolName, "MiBeacon")
+        XCTAssertEqual(miEncrypted.deviceKey, "CB-MI-ENC")
+        XCTAssertEqual(miEncrypted.rssi, -77)
+        XCTAssertNil(miEncrypted.temperatureC)
+        XCTAssertNil(miEncrypted.humidityPercent)
+        XCTAssertNil(miEncrypted.batteryPercent)
+
+        // Builtin Qingping via "FDCD"
+        let qpData = makeData("0000FFEEDDCCBBAA0104EA00320202015C070294271302A401")
+        let qp = try XCTUnwrap(registry.decode(serviceData: ["FDCD": qpData], localName: nil, peripheralID: "CB-QP", rssi: -63))
+        XCTAssertEqual(qp.protocolName, "Qingping")
+        XCTAssertEqual(qp.deviceKey, "AA:BB:CC:DD:EE:FF")
+        XCTAssertEqual(try XCTUnwrap(qp.temperatureC), 23.4, accuracy: 0.0001)
+        XCTAssertEqual(qp.co2Ppm, 420)
+        XCTAssertEqual(qp.rssi, -63)
+
+        // Builtin SwitchBot via "FD3D"
+        let sbData = makeData("54005A05993C")
+        let sb = try XCTUnwrap(registry.decode(serviceData: ["FD3D": sbData], localName: nil, peripheralID: "CB-SB", rssi: -67))
+        XCTAssertEqual(sb.protocolName, "SwitchBot")
+        XCTAssertEqual(sb.deviceKey, "CB-SB")
+        XCTAssertEqual(sb.macAddress, "")
+        XCTAssertEqual(try XCTUnwrap(sb.temperatureC), 25.5, accuracy: 0.0001)
+        XCTAssertEqual(sb.humidityPercent, 60)
+        XCTAssertEqual(sb.batteryPercent, 90)
+        XCTAssertEqual(sb.rssi, -67)
+
+        // Builtin BTHome encrypted -> reading returned with localName preserved, rssi applied
+        let bthEncrypted = try XCTUnwrap(registry.decode(serviceData: ["FCD2": makeData("41DEADBEEF")], localName: "EncBTH", peripheralID: "CB-BTH-ENC", rssi: -80))
+        XCTAssertTrue(bthEncrypted.isEncrypted)
+        XCTAssertEqual(bthEncrypted.protocolName, "BTHome")
+        XCTAssertEqual(bthEncrypted.name, "EncBTH")
+        XCTAssertEqual(bthEncrypted.deviceKey, "CB-BTH-ENC")
+        XCTAssertEqual(bthEncrypted.rssi, -80)
+        XCTAssertNil(bthEncrypted.temperatureC)
+        XCTAssertNil(bthEncrypted.humidityPercent)
+        XCTAssertNil(bthEncrypted.batteryPercent)
+        XCTAssertNil(bthEncrypted.batteryMv)
+
+        // Unmatched service data yields nil
+        XCTAssertNil(registry.decode(serviceData: ["1234": pvvxData], localName: nil, peripheralID: "CB-NONE"))
 
         // Custom rule hot register
         let rule = CustomDecoderRule(
@@ -293,8 +405,8 @@ final class DecoderTests: XCTestCase {
         ))
         XCTAssertEqual(custom.protocolName, "自定义")
         XCTAssertEqual(custom.deviceKey, "CB-CUSTOM-9")
-        XCTAssertEqual(custom.temperatureC, 100, accuracy: 0.0001)
-        XCTAssertEqual(custom.humidityPercent, 50)
+        XCTAssertEqual(try XCTUnwrap(custom.temperatureC), 100, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(custom.humidityPercent), 50, accuracy: 0.0001)
         XCTAssertEqual(custom.batteryPercent, 45)
         XCTAssertEqual(custom.batteryMv, 2827)
         XCTAssertEqual(custom.rssi, -71)
@@ -310,6 +422,43 @@ final class DecoderTests: XCTestCase {
         reloaded.remove(ruleID: rule.id)
         XCTAssertFalse(reloaded.allRules().contains(where: { $0.id == rule.id }))
         XCTAssertFalse(DecoderRegistry().allRules().contains(where: { $0.id == rule.id }))
+    }
+
+    func testRegistryReplaceAllReplacesAndPersists() throws {
+        let suiteName = "DecoderTests.replaceAll.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let registry = DecoderRegistry(defaults: defaults)
+        let ruleA = CustomDecoderRule(name: "RuleA", serviceUUID: "FFF1", namePrefix: "A", minLength: 7)
+        let ruleB = CustomDecoderRule(name: "RuleB", serviceUUID: "FFF2", namePrefix: "B", minLength: 7)
+        registry.register(rule: ruleA)
+        XCTAssertEqual(registry.allRules().map(\.id), [ruleA.id])
+
+        registry.replaceAll([ruleB])
+        XCTAssertEqual(registry.allRules(), [ruleB])
+        XCTAssertEqual(DecoderRegistry(defaults: defaults).allRules(), [ruleB])
+
+        // Rule installed through replaceAll is routable
+        let payload = makeData("E803322D0B0B00")
+        let decoded = try XCTUnwrap(DecoderRegistry(defaults: defaults).decode(
+            serviceData: ["FFF2": payload],
+            localName: nil,
+            peripheralID: "CB-B",
+            rssi: -70
+        ))
+        XCTAssertEqual(decoded.protocolName, "自定义")
+        XCTAssertEqual(decoded.name, "RuleB")
+        XCTAssertEqual(decoded.rssi, -70)
+        XCTAssertEqual(try XCTUnwrap(decoded.temperatureC), 10, accuracy: 0.0001)
+
+        // Replacing with multiple rules swaps the whole set; empty clears everything
+        let ruleC = CustomDecoderRule(name: "RuleC", serviceUUID: "FFF3", namePrefix: "C", minLength: 7)
+        registry.replaceAll([ruleB, ruleC])
+        XCTAssertEqual(registry.allRules(), [ruleB, ruleC])
+        registry.replaceAll([])
+        XCTAssertTrue(registry.allRules().isEmpty)
+        XCTAssertTrue(DecoderRegistry(defaults: defaults).allRules().isEmpty)
     }
 
     private func dataPrefix(_ bytes: [UInt8], _ length: Int) -> Data {

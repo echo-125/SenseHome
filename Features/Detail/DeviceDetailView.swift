@@ -5,6 +5,7 @@ import UIKit
 struct DeviceDetailView: View {
     @EnvironmentObject private var store: DeviceStore
     @EnvironmentObject private var weather: WeatherService
+    @EnvironmentObject private var settings: SettingsStore
     let deviceKey: String
 
     @State private var range: DetailRange = .day
@@ -21,10 +22,27 @@ struct DeviceDetailView: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         heroCard(device: device, reading: reading)
+                        alertCard(device: device, reading: reading)
+                        todayStatsCard(reading: reading)
                         chartCard(device: device)
-                        infoCard(reading: reading)
+                        if reading.hasExtendedMetrics {
+                            extendedMetricsCard(reading: reading)
+                        }
                         NavigationLink {
-                            PVVXToolboxView(deviceKey: device.deviceKey, identifier: device.peripheralID, macAddress: device.macAddress)
+                            DeviceAlertSettingsView(deviceKey: deviceKey)
+                        } label: {
+                            HStack {
+                                Label("告警阈值与通知设置", systemImage: "bell.badge.fill")
+                                    .font(.subheadline.weight(.medium)).foregroundColor(.primary)
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
+                            }
+                            .senseCardStyle()
+                        }
+                        .buttonStyle(.plain)
+                        NavigationLink {
+                            PVVXToolboxView(deviceKey: device.deviceKey, identifier: device.peripheralID,
+                                            macAddress: device.macAddress, protocolName: device.protocolName)
                         } label: {
                             HStack {
                                 Label("PVVX 工具箱（校时 / Flash 历史 / 偏移校准）", systemImage: "wrench.and.screwdriver.fill")
@@ -35,6 +53,7 @@ struct DeviceDetailView: View {
                             .senseCardStyle()
                         }
                         .buttonStyle(.plain)
+                        infoCard(reading: reading)
                     }
                     .padding(14)
                 }
@@ -58,15 +77,38 @@ struct DeviceDetailView: View {
                 Text("\(comfort.face) \(comfort.word)").font(.caption.weight(.semibold)).foregroundColor(comfort.color)
                     .padding(.horizontal, 10).padding(.vertical, 5).background(comfort.color.opacity(0.1)).clipShape(Capsule())
             }
-            HStack(alignment: .center) {
+            HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(String(format: "%.1f", reading.temperatureC)).font(.system(size: 60, weight: .bold, design: .rounded)).foregroundColor(.orange)
-                    Text("°C").font(.headline).foregroundColor(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 2) {
+                        if let temp = reading.temperatureC {
+                            Text(String(format: "%.1f", temp))
+                                .font(.system(size: 54, weight: .bold, design: .rounded))
+                                .foregroundColor(.orange)
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                            Text("°C")
+                                .font(.title2.weight(.medium))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        } else {
+                            Text("--")
+                                .font(.system(size: 54, weight: .bold, design: .rounded))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    Text("实时温度").font(.caption).foregroundColor(.secondary)
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 8) {
-                    Text(String(format: "%.1f%%", reading.humidityPercent)).font(.system(size: 32, weight: .semibold, design: .rounded)).foregroundColor(.blue)
+                Spacer(minLength: 4)
+                VStack(alignment: .trailing, spacing: 6) {
+                    Text(reading.humidityPercent.map { String(format: "%.1f%%", $0) } ?? "--")
+                        .font(.system(size: 30, weight: .semibold, design: .rounded))
+                        .foregroundColor(.blue).lineLimit(1).minimumScaleFactor(0.7)
                     Text("相对湿度").font(.caption).foregroundColor(.secondary)
+                    if let dew = EnvironmentMath.dewPoint(temperatureC: reading.temperatureC, humidityPercent: reading.humidityPercent) {
+                        Text(String(format: "露点 %.1f°C", dew)).font(.caption2).foregroundColor(.secondary)
+                    }
                 }
             }
             HStack {
@@ -74,16 +116,22 @@ struct DeviceDetailView: View {
                 Spacer()
             }
             Divider()
-            HStack(spacing: 16) {
-                Label("\(reading.batteryPercent)%", systemImage: batterySymbolName(reading.batteryPercent)).font(.caption)
-                Label("\(reading.batteryMv) mV", systemImage: "bolt.fill").font(.caption)
+            HStack(spacing: 14) {
+                Label(reading.batteryPercent.map { "\($0)%" } ?? "--", systemImage: batterySymbolName(reading.batteryPercent)).font(.caption)
+                Label(reading.batteryMv.map { "\($0) mV" } ?? "--", systemImage: "bolt.fill").font(.caption)
                 Spacer()
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let seconds = max(0, Int(context.date.timeIntervalSince(reading.timestamp)))
                     Text(seconds < 60 ? "\(seconds) 秒前更新" : "\(seconds / 60) 分钟前更新").font(.caption).foregroundColor(.secondary)
                 }
             }
-            if reading.batteryMv > 3600 {
+            if let offline = EnvironmentMath.offlineText(lastUpdate: reading.timestamp) {
+                HStack {
+                    Label(offline, systemImage: "wifi.slash").font(.caption).foregroundColor(.orange)
+                    Spacer()
+                }
+            }
+            if let mv = reading.batteryMv, mv > 3600 {
                 Label("检测到电压超过 3.6V，请立即检查是否误接外部高压电源！", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption.weight(.semibold)).foregroundColor(.orange)
             }
@@ -91,8 +139,95 @@ struct DeviceDetailView: View {
         .senseCardStyle()
     }
 
+    private func alertCard(device: SensorDevice, reading: SensorReading) -> some View {
+        let rule = settings.alertRule(for: device.deviceKey)
+        let triggers = AlertEvaluator.evaluate(reading: reading, config: rule)
+        let recent = settings.recentAlerts(for: device.deviceKey, limit: 3)
+        return Group {
+            if !triggers.isEmpty || !recent.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("告警状态", systemImage: "exclamationmark.triangle.fill").font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text("冷却 \(rule.cooldownMinutes) 分钟").font(.caption2).foregroundColor(.secondary)
+                    }
+                    if !triggers.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(triggers) { trigger in
+                                    Text(trigger.shortTitle)
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 8).padding(.vertical, 4)
+                                        .background(alertColor(trigger.kind).opacity(0.14))
+                                        .foregroundColor(alertColor(trigger.kind))
+                                        .clipShape(Capsule())
+                                }
+                            }
+                        }
+                    }
+                    if !recent.isEmpty {
+                        Divider()
+                        Text("最近告警记录").font(.caption).foregroundColor(.secondary)
+                        ForEach(recent) { event in
+                            HStack(alignment: .top, spacing: 6) {
+                                Circle().fill(alertColor(event.kind)).frame(width: 6, height: 6).padding(.top, 4)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(event.message).font(.caption2).lineLimit(2)
+                                    Text(event.timestamp, format: .dateTime.month().day().hour().minute()).font(.caption2).foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                .senseCardStyle()
+            }
+        }
+    }
+
+    private func alertColor(_ kind: AlertKind) -> Color {
+        switch kind {
+        case .highTemp, .lowBattery: return .red
+        case .lowTemp, .highVoltage: return .orange
+        case .highHumidity: return .blue
+        case .lowHumidity: return .orange
+        }
+    }
+
+    private func todayStatsCard(reading: SensorReading) -> some View {
+        let samples = store.historySamples(for: deviceKey)
+        let stats = EnvironmentMath.dailyStats(samples: samples, currentReading: reading)
+        return VStack(alignment: .leading, spacing: 10) {
+            Label("今日统计（近 24 小时）", systemImage: "chart.bar.doc.horizontal.fill")
+                .font(.subheadline.weight(.semibold))
+            HStack(spacing: 8) {
+                statCell(title: "最高温", value: stats.maxTemperatureC.map { String(format: "%.1f°C", $0) } ?? "--", color: .orange)
+                statCell(title: "最低温", value: stats.minTemperatureC.map { String(format: "%.1f°C", $0) } ?? "--", color: .cyan)
+                statCell(title: "平均湿度", value: stats.averageHumidityPercent.map { String(format: "%.0f%%", $0) } ?? "--", color: .blue)
+                statCell(title: "露点温度", value: stats.dewPointC.map { String(format: "%.1f°C", $0) } ?? "--", color: .green)
+            }
+        }
+        .senseCardStyle()
+    }
+
+    private func statCell(title: String, value: String, color: Color) -> some View {
+        VStack(spacing: 4) {
+            Text(title).font(.caption2).foregroundColor(.secondary).lineLimit(1)
+            Text(value).font(.caption.weight(.semibold)).foregroundColor(color).lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(color.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
     private func chartCard(device: SensorDevice) -> some View {
         let samples = store.samples(for: device.deviceKey, range: range)
+        let outdoorValues: [Double] = {
+            guard metricTemperature, showOutdoor else { return [] }
+            let base = weather.currentWeather?.temperatureC
+            return samples.map { weather.weather(at: $0.timestamp, base: base) }
+        }()
+        let yDomain: ClosedRange<Double> = EnvironmentMath.chartYDomain(samples: samples, metricTemperature: metricTemperature, outdoorValues: outdoorValues)
         return VStack(alignment: .leading, spacing: 12) {
             Picker("时间范围", selection: $range) {
                 ForEach(DetailRange.allCases) { Text($0.rawValue).tag($0) }
@@ -122,7 +257,8 @@ struct DeviceDetailView: View {
             } else {
                 Chart {
                     ForEach(samples) { sample in
-                        LineMark(x: .value("时间", sample.timestamp), y: .value("数值", metricTemperature ? sample.temperatureC : sample.humidityPercent))
+                        LineMark(x: .value("时间", sample.timestamp),
+                                 y: .value("数值", metricTemperature ? sample.temperatureC : sample.humidityPercent))
                             .foregroundStyle(metricTemperature ? Color.orange : Color.blue)
                             .interpolationMethod(.catmullRom)
                         if metricTemperature && showOutdoor {
@@ -138,6 +274,7 @@ struct DeviceDetailView: View {
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     }
                 }
+                .chartYScale(domain: yDomain)
                 .frame(height: 230)
                 .chartOverlay { proxy in
                     GeometryReader { geometry in
@@ -177,6 +314,47 @@ struct DeviceDetailView: View {
             }
         }
         .senseCardStyle()
+    }
+
+    private func extendedMetricsCard(reading: SensorReading) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("扩展环境指标", systemImage: "sensor.fill").font(.subheadline.weight(.semibold))
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 8)], spacing: 8) {
+                if let pressure = reading.pressureHpa {
+                    metricCapsule(title: "气压", value: String(format: "%.1f hPa", pressure), color: .indigo)
+                }
+                if let lux = reading.illuminanceLux {
+                    metricCapsule(title: "光照", value: String(format: "%.1f lux", lux), color: .yellow)
+                }
+                if let co2 = reading.co2Ppm {
+                    metricCapsule(title: "CO₂", value: "\(co2) ppm", color: .green)
+                }
+                if let tvoc = reading.tvocUgM3 {
+                    metricCapsule(title: "TVOC", value: "\(tvoc) µg/m³", color: .purple)
+                }
+                if let pm25 = reading.pm25UgM3 {
+                    metricCapsule(title: "PM2.5", value: "\(pm25) µg/m³", color: .orange)
+                }
+                if let motion = reading.motionDetected {
+                    metricCapsule(title: "人体移动", value: motion ? "有人" : "无人", color: motion ? .red : .secondary)
+                }
+                if let window = reading.windowOpen {
+                    metricCapsule(title: "门窗状态", value: window ? "开启" : "关闭", color: window ? .blue : .secondary)
+                }
+            }
+        }
+        .senseCardStyle()
+    }
+
+    private func metricCapsule(title: String, value: String, color: Color) -> some View {
+        VStack(spacing: 3) {
+            Text(title).font(.caption2).foregroundColor(.secondary)
+            Text(value).font(.caption.weight(.semibold)).foregroundColor(color).lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(color.opacity(0.1))
+        .clipShape(Capsule())
     }
 
     private func infoCard(reading: SensorReading) -> some View {

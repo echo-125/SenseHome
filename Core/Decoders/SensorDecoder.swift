@@ -40,3 +40,17 @@ extension SensorDecoder {
         BluetoothUUID.serviceData(serviceData, matches: uuid)?.data
     }
 }
+
+extension HexCodec {
+    static func uint16LE(_ bytes: [UInt8], _ offset: Int) -> UInt16 {
+        UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
+    }
+
+    static func int16LE(_ bytes: [UInt8], _ offset: Int) -> Int16 {
+        Int16(bitPattern: uint16LE(bytes, offset))
+    }
+
+    static func uint24LE(_ bytes: [UInt8], _ offset: Int) -> UInt32 {
+        UInt32(bytes[offset]) | (UInt32(bytes[offset + 1]) << 8) | (UInt32(bytes[offset + 2]) << 16)
+    }
+}

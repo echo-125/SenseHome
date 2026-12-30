@@ -47,23 +47,28 @@ struct SenseHomeWidgetEntryView: View {
         .modifier(SenseHomeWidgetBackgroundModifier())
     }
 
+    private func tempText(_ value: Double?, digits: Int = 1, unit: String = "°") -> String {
+        guard let value, value.isFinite else { return "--" }
+        return String(format: "%.\(digits)f%@", value, unit)
+    }
+
     @ViewBuilder
     private var smallBody: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(entry.snapshot?.primary?.room ?? "温湿家")
+                Text(entry.snapshot?.primary?.room ?? "SenseHome")
                     .font(.caption).foregroundColor(.secondary).lineLimit(1)
                 Spacer()
                 Image(systemName: entry.snapshot?.weather?.symbolName ?? "sun.max.fill")
                     .foregroundColor(.orange)
             }
             if let primary = entry.snapshot?.primary {
-                Text(String(format: "%.1f°", primary.temperatureC))
-                    .font(.system(size: 38, weight: .bold, design: .rounded)).minimumScaleFactor(0.7)
-                Text(String(format: "湿度 %.0f%%", primary.humidityPercent))
+                Text(tempText(primary.temperatureC))
+                    .font(.system(size: 38, weight: .bold, design: .rounded)).minimumScaleFactor(0.7).lineLimit(1)
+                Text("湿度 \(primary.humidityPercent.map { String(format: "%.0f%%", $0) } ?? "--")")
                     .font(.subheadline).foregroundColor(.secondary)
             } else {
-                Text("--.-°").font(.system(size: 34, weight: .bold))
+                Text("--").font(.system(size: 34, weight: .bold))
                 Text("打开 App 同步数据").font(.caption2).foregroundColor(.secondary)
             }
             Spacer(minLength: 0)
@@ -80,9 +85,9 @@ struct SenseHomeWidgetEntryView: View {
                 Text("室内 · \(entry.snapshot?.primary?.room ?? "客厅")")
                     .font(.caption).foregroundColor(.secondary).lineLimit(1)
                 if let primary = entry.snapshot?.primary {
-                    Text(String(format: "%.1f°C", primary.temperatureC))
-                        .font(.system(size: 30, weight: .bold, design: .rounded)).minimumScaleFactor(0.7)
-                    Text(String(format: "湿度 %.0f%% · 电量 %d%%", primary.humidityPercent, primary.batteryPercent))
+                    Text(tempText(primary.temperatureC, unit: "°C"))
+                        .font(.system(size: 30, weight: .bold, design: .rounded)).minimumScaleFactor(0.7).lineLimit(1)
+                    Text("湿度 \(primary.humidityPercent.map { String(format: "%.0f%%", $0) } ?? "--") · 电量 \(primary.batteryPercent.map { "\($0)%" } ?? "--")")
                         .font(.caption2).foregroundColor(.secondary).lineLimit(1)
                 } else {
                     Text("暂无数据").font(.headline)
@@ -108,7 +113,7 @@ struct SenseHomeWidgetEntryView: View {
                                 Text(room.name).font(.caption).lineLimit(1)
                             }
                             Spacer()
-                            Text(String(format: "%.1f° / %.0f%%", room.temperatureC, room.humidityPercent))
+                            Text("\(tempText(room.temperatureC)) / \(room.humidityPercent.map { String(format: "%.0f%%", $0) } ?? "--")")
                                 .font(.caption).fontWeight(.medium)
                         }
                     }
@@ -124,9 +129,12 @@ struct SenseHomeWidgetEntryView: View {
 
     private var bottomLine: String {
         guard let primary = entry.snapshot?.primary, let weather = entry.snapshot?.weather else {
-            return entry.snapshot?.weather.map { "\($0.cityName) \($0.description)" } ?? "温湿家 · 点击刷新"
+            return entry.snapshot?.weather.map { "\($0.cityName) \($0.description)" } ?? "SenseHome · 点击刷新"
         }
-        let diff = primary.temperatureC - weather.temperatureC
+        guard let primaryTemp = primary.temperatureC else {
+            return "\(weather.description) \(String(format: "%.1f", weather.temperatureC))° · 等待室内数据"
+        }
+        let diff = primaryTemp - weather.temperatureC
         let phrase = abs(diff) < 0.1 ? "与室外相近" : (diff > 0 ? "比室外暖 \(String(format: "%.1f", diff))°" : "比室外凉 \(String(format: "%.1f", -diff))°")
         return "\(weather.description) \(String(format: "%.1f", weather.temperatureC))° · \(phrase)"
     }
@@ -147,7 +155,7 @@ struct SenseHomeWidget: Widget {
         StaticConfiguration(kind: "SenseHomeWidget", provider: SenseHomeWidgetProvider()) { entry in
             SenseHomeWidgetEntryView(entry: entry)
         }
-        .configurationDisplayName("温湿家室内环境")
+        .configurationDisplayName("SenseHome 室内环境")
         .description("查看室内温湿度、室外天气与房间摘要。")
         .supportedFamilies([.systemSmall, .systemMedium])
     }

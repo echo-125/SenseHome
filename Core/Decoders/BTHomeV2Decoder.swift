@@ -5,11 +5,11 @@ struct BTHomeV2Decoder: SensorDecoder {
     private let serviceUUID = "FCD2"
 
     private static let objectLengths: [UInt8: Int] = [
-        0x00: 1, 0x01: 1, 0x02: 2, 0x03: 2, 0x04: 3, 0x05: 4,
+        0x00: 1, 0x01: 1, 0x02: 2, 0x03: 2, 0x04: 3, 0x05: 3,
         0x06: 2, 0x07: 2, 0x08: 1, 0x09: 4, 0x0A: 4, 0x0B: 2,
-        0x0C: 2, 0x0D: 1, 0x0E: 1, 0x0F: 4, 0x10: 4, 0x12: 4,
-        0x13: 4, 0x14: 4, 0x15: 4, 0x16: 2, 0x17: 2, 0x18: 2,
-        0x19: 2, 0x1A: 1, 0x1F: 1, 0x20: 4, 0x21: 2, 0x2D: 4,
+        0x0C: 2, 0x0D: 2, 0x0E: 1, 0x0F: 4, 0x10: 4, 0x12: 2,
+        0x13: 2, 0x14: 4, 0x15: 4, 0x16: 2, 0x17: 2, 0x18: 2,
+        0x19: 2, 0x1A: 1, 0x1F: 1, 0x20: 4, 0x21: 1, 0x2D: 1,
         0x2E: 1, 0x2F: 1, 0x30: 1, 0x3A: 1, 0x3F: 1, 0x40: 1,
         0x41: 1, 0x42: 1, 0x43: 1, 0x44: 2, 0x45: 2, 0x46: 2,
         0x4C: 4, 0x4D: 2, 0x4E: 2, 0x50: 4, 0x51: 2, 0x53: 1,
@@ -43,10 +43,6 @@ struct BTHomeV2Decoder: SensorDecoder {
                 macAddress: "",
                 name: resolvedName,
                 protocolName: protocolName,
-                temperatureC: 0,
-                humidityPercent: 0,
-                batteryPercent: 0,
-                batteryMv: 0,
                 counter: 0,
                 flags: Int(info),
                 rawHex: rawHex,
@@ -55,10 +51,17 @@ struct BTHomeV2Decoder: SensorDecoder {
         }
 
         var counter = 0
-        var battery = 0
-        var temperature = 0.0
-        var humidity = 0.0
-        var voltage = 0
+        var battery: Int?
+        var temperature: Double?
+        var humidity: Double?
+        var voltage: Int?
+        var pressureHpa: Double?
+        var illuminanceLux: Double?
+        var co2Ppm: Int?
+        var tvocUgM3: Int?
+        var pm25UgM3: Int?
+        var motionDetected: Bool?
+        var windowOpen: Bool?
 
         var index = 1
         while index < data.count {
@@ -75,8 +78,22 @@ struct BTHomeV2Decoder: SensorDecoder {
                 temperature = Double(HexCodec.int16LE(data, payloadStart)) * 0.01
             case 0x03:
                 humidity = Double(HexCodec.uint16LE(data, payloadStart)) * 0.01
+            case 0x04:
+                pressureHpa = Double(HexCodec.uint24LE(data, payloadStart)) * 0.01
+            case 0x05:
+                illuminanceLux = Double(HexCodec.uint24LE(data, payloadStart)) * 0.01
             case 0x0C:
                 voltage = Int(HexCodec.uint16LE(data, payloadStart))
+            case 0x0D:
+                pm25UgM3 = Int(HexCodec.uint16LE(data, payloadStart))
+            case 0x12:
+                co2Ppm = Int(HexCodec.uint16LE(data, payloadStart))
+            case 0x13:
+                tvocUgM3 = Int(HexCodec.uint16LE(data, payloadStart))
+            case 0x21:
+                motionDetected = data[payloadStart] != 0
+            case 0x2D:
+                windowOpen = data[payloadStart] != 0
             case 0x2E:
                 humidity = Double(data[payloadStart])
             case 0x45:
@@ -96,6 +113,13 @@ struct BTHomeV2Decoder: SensorDecoder {
             humidityPercent: humidity,
             batteryPercent: battery,
             batteryMv: voltage,
+            pressureHpa: pressureHpa,
+            illuminanceLux: illuminanceLux,
+            co2Ppm: co2Ppm,
+            tvocUgM3: tvocUgM3,
+            pm25UgM3: pm25UgM3,
+            motionDetected: motionDetected,
+            windowOpen: windowOpen,
             counter: counter,
             flags: Int(info),
             rawHex: rawHex,

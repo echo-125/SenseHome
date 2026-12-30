@@ -10,7 +10,10 @@ final class DecoderRegistry {
     private let builtinDecoders: [SensorDecoder] = [
         PVVXDecoder(),
         ATC1441Decoder(),
-        BTHomeV2Decoder()
+        BTHomeV2Decoder(),
+        MiBeaconDecoder(),
+        QingpingDecoder(),
+        SwitchBotDecoder()
     ]
 
     init(defaults: UserDefaults = .standard) {
@@ -40,25 +43,39 @@ final class DecoderRegistry {
 
         for decoder in builtinDecoders {
             guard decoder.canDecode(serviceData: serviceData, localName: localName) else { continue }
-            if let btDecoder = decoder as? BTHomeV2Decoder {
-                guard let entry = BluetoothUUID.serviceData(serviceData, matches: "FCD2"),
-                      let reading = try? btDecoder.decode(
-                        data: entry.data,
-                        serviceUUID: entry.key,
-                        fallbackID: peripheralID,
-                        localName: localName
-                      ) else { continue }
-                var result = reading
-                result.rssi = rssi
-                return result
-            }
-            if let reading = try? decoder.decode(dataFor: serviceData, fallbackID: peripheralID) {
+            if let reading = decodeBuiltin(decoder, serviceData: serviceData, localName: localName, fallbackID: peripheralID) {
                 var result = reading
                 result.rssi = rssi
                 return result
             }
         }
         return nil
+    }
+
+    private func decodeBuiltin(_ decoder: SensorDecoder, serviceData: [String: Data],
+                               localName: String?, fallbackID: String) -> SensorReading? {
+        switch decoder {
+        case let pvvx as PVVXDecoder:
+            guard let entry = BluetoothUUID.serviceData(serviceData, matches: "181A") else { return nil }
+            return try? pvvx.decode(data: entry.data, serviceUUID: entry.key, fallbackID: fallbackID)
+        case let atc as ATC1441Decoder:
+            guard let entry = BluetoothUUID.serviceData(serviceData, matches: "181A") else { return nil }
+            return try? atc.decode(data: entry.data, serviceUUID: entry.key, fallbackID: fallbackID)
+        case let bthome as BTHomeV2Decoder:
+            guard let entry = BluetoothUUID.serviceData(serviceData, matches: "FCD2") else { return nil }
+            return try? bthome.decode(data: entry.data, serviceUUID: entry.key, fallbackID: fallbackID, localName: localName)
+        case let mi as MiBeaconDecoder:
+            guard let entry = BluetoothUUID.serviceData(serviceData, matches: "FE95") else { return nil }
+            return try? mi.decode(data: entry.data, serviceUUID: entry.key, fallbackID: fallbackID)
+        case let qingping as QingpingDecoder:
+            guard let entry = BluetoothUUID.serviceData(serviceData, matches: "FDCD") else { return nil }
+            return try? qingping.decode(data: entry.data, serviceUUID: entry.key, fallbackID: fallbackID)
+        case let switchBot as SwitchBotDecoder:
+            guard let entry = BluetoothUUID.serviceData(serviceData, matches: "FD3D") else { return nil }
+            return try? switchBot.decode(data: entry.data, serviceUUID: entry.key, fallbackID: fallbackID)
+        default:
+            return nil
+        }
     }
 
     func register(rule: CustomDecoderRule) {
@@ -79,6 +96,13 @@ final class DecoderRegistry {
         persistLocked()
     }
 
+    func replaceAll(_ rules: [CustomDecoderRule]) {
+        lock.lock()
+        defer { lock.unlock() }
+        customRules = rules
+        persistLocked()
+    }
+
     func allRules() -> [CustomDecoderRule] {
         lock.lock()
         defer { lock.unlock() }
@@ -92,12 +116,8 @@ final class DecoderRegistry {
     }
 }
 
-private extension SensorDecoder {
+private extension CustomRuleDecoder {
     func decode(dataForCustom serviceData: [String: Data], fallbackID: String) throws -> SensorReading {
-        guard let customDecoder = self as? CustomRuleDecoder else {
-            throw SensorError.invalidPayload("非自定义解码器")
-        }
-        let rule = customDecoder.rule
         let uuid = rule.serviceUUID.trimmingCharacters(in: .whitespacesAndNewlines)
         if !uuid.isEmpty, let entry = BluetoothUUID.serviceData(serviceData, matches: uuid) {
             return try decode(data: entry.data, serviceUUID: entry.key, fallbackID: fallbackID)
@@ -106,15 +126,5 @@ private extension SensorDecoder {
             return try decode(data: first, serviceUUID: rule.serviceUUID, fallbackID: fallbackID)
         }
         throw SensorError.invalidPayload("无可用服务数据")
-    }
-
-    func decode(dataFor serviceData: [String: Data], fallbackID: String) throws -> SensorReading {
-        if let entry = BluetoothUUID.serviceData(serviceData, matches: "181A") {
-            return try decode(data: entry.data, serviceUUID: entry.key, fallbackID: fallbackID)
-        }
-        if let entry = BluetoothUUID.serviceData(serviceData, matches: "FCD2") {
-            return try decode(data: entry.data, serviceUUID: entry.key, fallbackID: fallbackID)
-        }
-        throw SensorError.missingField("serviceData")
     }
 }

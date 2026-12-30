@@ -3,12 +3,11 @@ import UIKit
 
 struct ProtocolStudioView: View {
     @EnvironmentObject private var ble: BLEManager
-    private let registry = DecoderRegistry.shared
+    @EnvironmentObject private var settings: SettingsStore
 
     @State private var section = 0
     @State private var draft = CustomDecoderRule()
     @State private var testHex = "FFEEDDCCBBAA2909F415A40B550701"
-    @State private var savedRules: [CustomDecoderRule] = []
     @State private var saveMessage = ""
     @State private var expandedPacketID: String?
 
@@ -29,8 +28,10 @@ struct ProtocolStudioView: View {
         .navigationTitle("协议工坊")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            ble.startScanning()
-            savedRules = registry.allRules()
+            ble.beginDiscovery(owner: "studio")
+        }
+        .onDisappear {
+            ble.endDiscovery(owner: "studio")
         }
     }
 
@@ -113,8 +114,8 @@ struct ProtocolStudioView: View {
                 if let result = tryDecodeTest() {
                     VStack(alignment: .leading, spacing: 4) {
                         Label("解码成功", systemImage: "checkmark.circle.fill").font(.caption.weight(.semibold)).foregroundColor(.green)
-                        Text(String(format: "温度 %.3f °C  ·  湿度 %.3f %%", result.temperatureC, result.humidityPercent)).font(.subheadline)
-                        Text(String(format: "电量 %.1f %%  ·  电压 %.1f mV", Double(result.batteryPercent), Double(result.batteryMv))).font(.caption).foregroundColor(.secondary)
+                        Text(previewEnvironmentalText(result)).font(.subheadline)
+                        Text(previewPowerText(result)).font(.caption).foregroundColor(.secondary)
                     }
                 } else {
                     Text(decodeErrorDescription()).font(.caption).foregroundColor(.orange)
@@ -123,9 +124,8 @@ struct ProtocolStudioView: View {
 
             Section {
                 Button {
-                    if draft.name.trimmingCharacters(in: .whitespaces).isEmpty { draft.name = "自定义传感器 \(savedRules.count + 1)" }
-                    registry.register(rule: draft)
-                    savedRules = registry.allRules()
+                    if draft.name.trimmingCharacters(in: .whitespaces).isEmpty { draft.name = "自定义传感器 \(settings.customRules.count + 1)" }
+                    settings.saveCustomRule(draft)
                     saveMessage = "已保存并热注册：\(draft.name)"
                 } label: { Label("保存并热注册解码规则", systemImage: "checkmark.circle.fill").fontWeight(.semibold) }
                 if !saveMessage.isEmpty { Text(saveMessage).font(.caption).foregroundColor(.green) }
@@ -135,11 +135,11 @@ struct ProtocolStudioView: View {
 
     private var savedRulesView: some View {
         List {
-            if savedRules.isEmpty {
+            if settings.customRules.isEmpty {
                 Text("暂无自定义解码规则。在「规则编辑器」保存后会立即生效并持久化。")
                     .font(.caption).foregroundColor(.secondary)
             }
-            ForEach(savedRules) { rule in
+            ForEach(settings.customRules) { rule in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(rule.name).font(.subheadline.weight(.semibold))
                     Text("UUID: \(rule.serviceUUID.isEmpty ? "任意" : rule.serviceUUID) · 前缀: \(rule.namePrefix.isEmpty ? "不限" : rule.namePrefix) · 最小长度: \(rule.minLength)")
@@ -151,14 +151,25 @@ struct ProtocolStudioView: View {
                         } label: { Label("编辑", systemImage: "pencil").font(.caption) }
                         Spacer()
                         Button(role: .destructive) {
-                            registry.remove(ruleID: rule.id)
-                            savedRules = registry.allRules()
+                            settings.removeCustomRule(id: rule.id)
                         } label: { Label("删除", systemImage: "trash").font(.caption) }
                     }.buttonStyle(.borderless)
                 }.padding(.vertical, 4)
             }
         }
         .listStyle(.insetGrouped)
+    }
+
+    private func previewEnvironmentalText(_ result: SensorReading) -> String {
+        let temperature = result.temperatureC.map { String(format: "%.3f °C", $0) } ?? "--"
+        let humidity = result.humidityPercent.map { String(format: "%.3f %%", $0) } ?? "--"
+        return "温度 \(temperature)  ·  湿度 \(humidity)"
+    }
+
+    private func previewPowerText(_ result: SensorReading) -> String {
+        let battery = result.batteryPercent.map { "\($0)%" } ?? "--"
+        let voltage = result.batteryMv.map { "\($0) mV" } ?? "--"
+        return "电量 \(battery)  ·  电压 \(voltage)"
     }
 
     private func tryDecodeTest() -> SensorReading? {

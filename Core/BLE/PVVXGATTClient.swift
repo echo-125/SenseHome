@@ -11,8 +11,14 @@ final class PVVXGATTClient: NSObject, ObservableObject, CBCentralManagerDelegate
     @Published var offsets: PVVXDeviceOffsets?
     @Published var errorMessage: String?
     @Published var lastResponseHex: String = ""
+    @Published var firmwareVersion: String?
+    @Published var hardwareVersion: String?
+    @Published var lastHistorySyncDate: Date?
+    @Published var fetchedHistoryCount: Int = 0
 
     var onHistoryImported: (([PVVXHistoryRecord]) -> Void)?
+
+    private static let lastHistorySyncKey = "pvvx.lastHistorySyncDate.v1"
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -21,6 +27,9 @@ final class PVVXGATTClient: NSObject, ObservableObject, CBCentralManagerDelegate
 
     private let serviceUUID = CBUUID(string: "1F10")
     private let characteristicUUID = CBUUID(string: "1F1F")
+    private let deviceInfoServiceUUID = CBUUID(string: "180A")
+    private let firmwareCharacteristicUUID = CBUUID(string: "2A26")
+    private let hardwareCharacteristicUUID = CBUUID(string: "2A27")
 
     private var requestedIdentifier: String = ""
     private var requestedMAC: String = ""
@@ -41,6 +50,9 @@ final class PVVXGATTClient: NSObject, ObservableObject, CBCentralManagerDelegate
 
     override init() {
         super.init()
+        if let saved = UserDefaults.standard.object(forKey: Self.lastHistorySyncKey) as? Date {
+            lastHistorySyncDate = saved
+        }
         central = CBCentralManager(delegate: self, queue: DispatchQueue.main)
     }
 
@@ -67,6 +79,9 @@ final class PVVXGATTClient: NSObject, ObservableObject, CBCentralManagerDelegate
         isCharacteristicReady = false
         isConnected = false
         isFetchingHistory = false
+        firmwareVersion = nil
+        hardwareVersion = nil
+        fetchedHistoryCount = 0
         historyTimeoutWorkItem?.cancel()
         configTimeoutWorkItem?.cancel()
 
@@ -157,10 +172,11 @@ final class PVVXGATTClient: NSObject, ObservableObject, CBCentralManagerDelegate
     func fetchHistory(count: UInt16 = 0xFFFF) {
         guard ensureConnectedForCommand() else { return }
         sessionRecords = []
+        fetchedHistoryCount = 0
         isFetchingHistory = true
         isBusy = true
         errorMessage = nil
-        progressText = "正在拉取离线记录…"
+        progressText = "正在拉取离线记录… 已拉取 0 条"
         writeCommand(PVVXProtocol.makeFetchHistoryCommand(count: count))
         scheduleHistoryTimeout(seconds: 15)
     }
@@ -264,6 +280,10 @@ final class PVVXGATTClient: NSObject, ObservableObject, CBCentralManagerDelegate
             mergeIntoHistory(&merged, record: record)
         }
         history = merged.sorted { $0.timestamp < $1.timestamp }
+        fetchedHistoryCount = sortedSession.count
+        let syncDate = Date()
+        lastHistorySyncDate = syncDate
+        UserDefaults.standard.set(syncDate, forKey: Self.lastHistorySyncKey)
         progressText = "导入完成：新增/合并 \(newUniqueCount) 条记录（本次共 \(sortedSession.count) 条）"
         if !reason.contains("设备") && reason != "已取消" {
             progressText += " · \(reason)"
@@ -400,23 +420,37 @@ final class PVVXGATTClient: NSObject, ObservableObject, CBCentralManagerDelegate
             return
         }
         guard let service = peripheral.services?.first(where: { $0.uuid == serviceUUID }) else {
-            errorMessage = "未找到 PVVX GATT 服务 (0x1F10)，请确认设备固件支持"
-            statusText = "未找到目标服务"
+            errorMessage = "未检测到 PVVX 专用服务 (0x1F10)。该设备可能是纯广播固件（ATC1441 / BTHome 等），无法使用校时、离线历史和偏移校准。"
+            statusText = "非 PVVX 固件"
             isConnected = false
+            isCharacteristicReady = false
+            isBusy = false
+            shouldConnectWhenReady = false
             return
         }
         statusText = "正在查找特征值…"
         peripheral.discoverCharacteristics([characteristicUUID], for: service)
+        if let infoService = peripheral.services?.first(where: { $0.uuid == deviceInfoServiceUUID }) {
+            peripheral.discoverCharacteristics([firmwareCharacteristicUUID, hardwareCharacteristicUUID], for: infoService)
+        }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        if service.uuid == deviceInfoServiceUUID {
+            guard error == nil, let chars = service.characteristics else { return }
+            for char in chars where char.uuid == firmwareCharacteristicUUID || char.uuid == hardwareCharacteristicUUID {
+                peripheral.readValue(for: char)
+            }
+            return
+        }
         if let error {
             errorMessage = "发现特征值失败：\(error.localizedDescription)"
             statusText = "特征值发现失败"
             return
         }
-        guard let char = service.characteristics?.first(where: { $0.uuid == characteristicUUID }) else {
-            errorMessage = "未找到数据特征值 (0x1F1F)"
+        guard service.uuid == serviceUUID,
+              let char = service.characteristics?.first(where: { $0.uuid == characteristicUUID }) else {
+            errorMessage = "未找到 PVVX 数据特征值 (0x1F1F)"
             statusText = "未找到特征值"
             return
         }
@@ -454,12 +488,25 @@ final class PVVXGATTClient: NSObject, ObservableObject, CBCentralManagerDelegate
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard characteristic.uuid == characteristicUUID else { return }
         if let error {
             errorMessage = "接收数据错误：\(error.localizedDescription)"
             return
         }
         guard let data = characteristic.value, !data.isEmpty else { return }
+
+        if characteristic.uuid == firmwareCharacteristicUUID {
+            firmwareVersion = String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\u{0}"))
+            return
+        }
+        if characteristic.uuid == hardwareCharacteristicUUID {
+            hardwareVersion = String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\u{0}"))
+            return
+        }
+        guard characteristic.uuid == characteristicUUID else { return }
         lastResponseHex = HexCodec.string(from: data)
 
         switch data[0] {
@@ -475,7 +522,8 @@ final class PVVXGATTClient: NSObject, ObservableObject, CBCentralManagerDelegate
                     sessionRecords.append(record)
                 }
                 mergeIntoHistory(&history, record: record)
-                progressText = "已接收 \(sessionRecords.count) 条"
+                fetchedHistoryCount = sessionRecords.count
+                progressText = "已拉取 \(sessionRecords.count) 条离线记录…"
                 if isFetchingHistory {
                     scheduleHistoryTimeout(seconds: 6)
                 }

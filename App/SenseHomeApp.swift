@@ -1,47 +1,141 @@
 import SwiftUI
 import Combine
 
-@main
-struct SenseHomeApp: App {
-    @StateObject private var store: DeviceStore
-    @StateObject private var ble: BLEManager
-    @StateObject private var weather: WeatherService
-    @StateObject private var webhook: WebhookService
-    @Environment(\.scenePhase) private var scenePhase
+final class AppEnvironment: ObservableObject {
+    let settings: SettingsStore
+    let store: DeviceStore
+    let ble: BLEManager
+    let weather: WeatherService
+    let webhook: WebhookService
+    let alerts: AlertManager
+    let backup: BackupService
+    private var cancellables = Set<AnyCancellable>()
+    private var started = false
 
     init() {
+        let settings = SettingsStore()
         let store = DeviceStore()
         let ble = BLEManager()
-        let weather = WeatherService()
-        let webhook = WebhookService()
+        let weather = WeatherService(settings: settings)
+        let webhook = WebhookService(settings: settings)
+        let alerts = AlertManager(settings: settings)
+        let backup = BackupService(store: store, settings: settings)
+
+        self.settings = settings
+        self.store = store
+        self.ble = ble
+        self.weather = weather
+        self.webhook = webhook
+        self.alerts = alerts
+        self.backup = backup
+
         ble.store = store
-        webhook.payloadProvider = { (store.devices, weather.currentWeather) }
-        _store = StateObject(wrappedValue: store)
-        _ble = StateObject(wrappedValue: ble)
-        _weather = StateObject(wrappedValue: weather)
-        _webhook = StateObject(wrappedValue: webhook)
+        webhook.payloadProvider = { (store.devices, settings.weatherSettings.cachedWeather) }
+        store.onDeviceUpdated = { [weak alerts] device in
+            guard let alerts else { return }
+            DispatchQueue.main.async {
+                alerts.evaluate(device: device)
+            }
+        }
+
+        store.$devices
+            .map { devices in
+                devices.map { DeviceDirectoryItem(deviceKey: $0.deviceKey, displayName: $0.displayName, room: $0.room, protocolName: $0.protocolName) }
+            }
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak settings] items in settings?.deviceDirectory = items }
+            .store(in: &cancellables)
+
+        store.$devices
+            .receive(on: RunLoop.main)
+            .sink { [weak ble] devices in ble?.updateBoundDevices(devices) }
+            .store(in: &cancellables)
+
+        settings.$weatherSettings
+            .map { $0.cachedWeather }
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak store] weather in store?.updateWidgetSnapshot(weather: weather) }
+            .store(in: &cancellables)
+
+        store.$devices
+            .throttle(for: .seconds(3), scheduler: DispatchQueue.main, latest: true)
+            .sink { [weak store, weak settings] _ in
+                store?.updateWidgetSnapshot(weather: settings?.weatherSettings.cachedWeather)
+            }
+            .store(in: &cancellables)
+
+        settings.$isDemoMode
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak store, weak weather] enabled in
+                store?.setDemoMode(enabled)
+                if enabled {
+                    weather?.setDemoWeather()
+                } else {
+                    weather?.disableDemoWeather()
+                }
+            }
+            .store(in: &cancellables)
     }
+
+    func start() {
+        if started {
+            appBecameActive()
+            return
+        }
+        started = true
+        settings.deviceDirectory = store.devices.map {
+            DeviceDirectoryItem(deviceKey: $0.deviceKey, displayName: $0.displayName, room: $0.room, protocolName: $0.protocolName)
+        }
+        ble.updateBoundDevices(store.devices)
+        store.setDemoMode(settings.isDemoMode)
+        if settings.isDemoMode {
+            weather.setDemoWeather()
+        }
+        store.updateWidgetSnapshot(weather: settings.weatherSettings.cachedWeather)
+        webhook.start()
+        webhook.applyIdleTimer()
+        ble.startScanning()
+        weather.handleAppBecameActive()
+    }
+
+    func appBecameActive() {
+        webhook.applyIdleTimer()
+        ble.startScanning()
+        weather.handleAppBecameActive()
+    }
+
+    func appBecameBackground() {
+        store.updateWidgetSnapshot(weather: settings.weatherSettings.cachedWeather)
+        store.flush()
+        settings.flush()
+    }
+}
+
+@main
+struct SenseHomeApp: App {
+    @StateObject private var environment = AppEnvironment()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             RootTabView()
-                .environmentObject(store)
-                .environmentObject(ble)
-                .environmentObject(weather)
-                .environmentObject(webhook)
-                .onAppear {
-                    webhook.start()
-                    webhook.applyIdleTimer()
-                    store.updateWidgetSnapshot(weather: weather.currentWeather)
-                    ble.startScanning()
-                }
-                .onReceive(NotificationCenter.default.publisher(for: Notification.Name("OutdoorWeatherDidUpdate"))) { _ in
-                    store.updateWidgetSnapshot(weather: weather.currentWeather)
-                }
+                .environmentObject(environment.settings)
+                .environmentObject(environment.store)
+                .environmentObject(environment.ble)
+                .environmentObject(environment.weather)
+                .environmentObject(environment.webhook)
+                .environmentObject(environment.alerts)
+                .environmentObject(environment.backup)
+                .onAppear { environment.start() }
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
-                        webhook.applyIdleTimer()
-                        ble.startScanning()
+                        environment.appBecameActive()
+                    } else if phase == .background {
+                        environment.appBecameBackground()
                     }
                 }
         }
@@ -49,9 +143,6 @@ struct SenseHomeApp: App {
 }
 
 struct RootTabView: View {
-    @EnvironmentObject private var store: DeviceStore
-    @EnvironmentObject private var weather: WeatherService
-
     var body: some View {
         TabView {
             HomeView()
@@ -65,8 +156,5 @@ struct RootTabView: View {
                 .tag(2)
         }
         .accentColor(Color(hex: 0x18A058))
-        .onReceive(store.$devices) { _ in
-            store.updateWidgetSnapshot(weather: weather.currentWeather)
-        }
     }
 }

@@ -61,8 +61,11 @@ struct DiscoveryView: View {
                     .environmentObject(store)
             }
             .onAppear {
-                ble.startScanning()
+                ble.beginDiscovery(owner: "discovery")
                 radarActive = true
+            }
+            .onDisappear {
+                ble.endDiscovery(owner: "discovery")
             }
         }
     }
@@ -81,7 +84,7 @@ struct DiscoveryView: View {
             }
             .frame(height: 128)
             Text(ble.bluetoothStateText).font(.subheadline.weight(.medium))
-            Text(ble.errorMessage ?? "正在识别周边的 PVVX / ATC / BTHome 传感器，点击卡片即可添加")
+            Text(ble.errorMessage ?? "正在识别周边的 PVVX / ATC / BTHome / MiBeacon / Qingping / SwitchBot 传感器，点击卡片即可添加")
                 .font(.caption).foregroundColor(.secondary).multilineTextAlignment(.center).lineLimit(2)
         }
         .frame(maxWidth: .infinity).senseCardStyle()
@@ -96,13 +99,16 @@ struct PeripheralRowView: View {
         HStack(spacing: 12) {
             Circle().fill(peripheral.reading != nil ? Color.green.opacity(0.15) : Color.secondary.opacity(0.12))
                 .frame(width: 42, height: 42)
-                .overlay(Image(systemName: peripheral.reading != nil ? "thermometer.sun.fill" : "dot.radiowaves.right").foregroundColor(peripheral.reading != nil ? .green : .secondary))
+                .overlay(Image(systemName: peripheral.reading != nil ? "thermometer.sun.fill" : "dot.radiowaves.right")
+                    .foregroundColor(peripheral.reading != nil ? .green : .secondary))
             VStack(alignment: .leading, spacing: 4) {
-                Text(peripheral.reading?.name ?? (peripheral.localName.isEmpty ? "未命名蓝牙设备" : peripheral.localName)).font(.subheadline.weight(.medium)).foregroundColor(.primary).lineLimit(1)
+                Text(peripheral.reading?.name ?? (peripheral.localName.isEmpty ? "未命名蓝牙设备" : peripheral.localName))
+                    .font(.subheadline.weight(.medium)).foregroundColor(.primary).lineLimit(1)
                 Text(peripheral.reading.map { "\($0.protocolName) · \($0.macAddress.isEmpty ? $0.deviceKey : $0.macAddress)" } ?? peripheral.displayIdentifier)
                     .font(.caption2).foregroundColor(.secondary).lineLimit(1)
                 if let r = peripheral.reading {
-                    Text(String(format: "温度 %.1f°C  湿度 %.1f%%", r.temperatureC, r.humidityPercent)).font(.caption).foregroundColor(.secondary)
+                    Text("温度 \(r.temperatureC.map { String(format: "%.1f°C", $0) } ?? "--")  湿度 \(r.humidityPercent.map { String(format: "%.1f%%", $0) } ?? "--")")
+                        .font(.caption).foregroundColor(.secondary)
                 }
             }
             Spacer()
@@ -133,6 +139,12 @@ struct AddPeripheralSheet: View {
         _room = State(initialValue: "客厅")
     }
 
+    private func batteryAndVoltageText(_ reading: SensorReading) -> String {
+        let battery = reading.batteryPercent.map { "\($0)%" } ?? "--"
+        let voltage = reading.batteryMv.map { "\($0) mV" } ?? "--"
+        return "\(battery) / \(voltage)"
+    }
+
     var body: some View {
         NavigationView {
             Form {
@@ -146,9 +158,9 @@ struct AddPeripheralSheet: View {
                 }
                 if let r = peripheral.reading {
                     Section("实时预览") {
-                        LabeledContent("温度", value: String(format: "%.2f °C", r.temperatureC))
-                        LabeledContent("湿度", value: String(format: "%.2f %%", r.humidityPercent))
-                        LabeledContent("电量 / 电压", value: "\(r.batteryPercent)% / \(r.batteryMv) mV")
+                        LabeledContent("温度", value: r.temperatureC.map { String(format: "%.2f °C", $0) } ?? "--")
+                        LabeledContent("湿度", value: r.humidityPercent.map { String(format: "%.2f %%", $0) } ?? "--")
+                        LabeledContent("电量 / 电压", value: batteryAndVoltageText(r))
                         LabeledContent("协议", value: r.protocolName)
                     }
                 }

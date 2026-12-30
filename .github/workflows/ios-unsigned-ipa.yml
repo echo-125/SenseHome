@@ -9,10 +9,25 @@ on:
   workflow_dispatch:
     inputs:
       include_widget:
-        description: 'Include SenseHomeWidget extension'
+        description: 'Include SenseHomeWidget extension (single-variant build when build_both_variants is false)'
         type: boolean
         default: true
-        required: true
+        required: false
+      runner:
+        description: 'macOS runner image'
+        type: choice
+        options:
+          - macos-15
+          - macos-14
+        default: macos-15
+      build_both_variants:
+        description: 'Build both the widget and no-widget unsigned IPAs'
+        type: boolean
+        default: true
+      skip_tests:
+        description: 'Skip unit tests'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -23,31 +38,22 @@ concurrency:
 
 jobs:
   build-and-test:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Select Xcode project configuration
         env:
-          INPUT_INCLUDE_WIDGET: ${{ inputs.include_widget }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          INCLUDE_WIDGET="true"
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_INCLUDE_WIDGET" = "false" ]; then
-            INCLUDE_WIDGET="false"
-            cp project-nowidget.yml project.yml
-          fi
-          echo "INCLUDE_WIDGET=$INCLUDE_WIDGET" >> "$GITHUB_ENV"
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: brew install xcodegen
 
       - name: Generate Xcode project
         run: xcodegen generate
 
       - name: Run unit tests on available iPhone simulator
+        if: ${{ inputs.skip_tests != true }}
         run: |
           set -euo pipefail
           xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"
@@ -60,9 +66,15 @@ jobs:
                   continue
               for device in devices:
                   if device.get('isAvailable') and device.get('name', '').startswith('iPhone'):
-                      phones.append(device)
-          exact = [d for d in phones if d['name'] == 'iPhone 16']
-          chosen = (exact or phones)[0] if (exact or phones) else None
+                      phones.append((runtime, device))
+
+          def runtime_key(item):
+              tail = item[0].split('iOS-')[-1]
+              return tuple(int(part) for part in tail.split('-') if part.isdigit())
+
+          phones.sort(key=runtime_key, reverse=True)
+          exact = [device for _, device in phones if device['name'] == 'iPhone 16']
+          chosen = exact[0] if exact else (phones[0][1] if phones else None)
           if not chosen:
               raise SystemExit('No available iPhone simulator found')
           print(chosen['udid'])
@@ -71,26 +83,116 @@ jobs:
           echo "Testing on simulator UDID: $UDID"
           xcodebuild test -project SenseHome.xcodeproj -scheme SenseHome -destination "platform=iOS Simulator,id=$UDID" CODE_SIGNING_ALLOWED=NO
 
-      - name: Build unsigned Release app for iOS
+      - name: Build and package unsigned IPA variants
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_BUILD_BOTH: ${{ inputs.build_both_variants }}
+          INPUT_INCLUDE_WIDGET: ${{ inputs.include_widget }}
         run: |
           set -euo pipefail
-          xcodebuild build -project SenseHome.xcodeproj -scheme SenseHome -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=NO
 
-      - name: Package unsigned IPA
-        run: |
-          set -euo pipefail
-          APP_PATH="build/Build/Products/Release-iphoneos/SenseHome.app"
-          test -d "$APP_PATH"
-          rm -rf Payload SenseHome-unsigned.ipa
-          mkdir -p Payload
-          cp -R "$APP_PATH" Payload/SenseHome.app
-          if [ "$INCLUDE_WIDGET" = "true" ]; then
-            test -d Payload/SenseHome.app/PlugIns/SenseHomeWidget.appex
+          BUILD_BOTH="true"
+          INCLUDE_WIDGET="true"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$INPUT_BUILD_BOTH" = "false" ]; then BUILD_BOTH="false"; fi
+            if [ "$INPUT_INCLUDE_WIDGET" = "false" ]; then INCLUDE_WIDGET="false"; fi
           fi
-          find Payload -type d -name '_CodeSignature' -prune -exec rm -rf {} +
-          find Payload -name 'embedded.mobileprovision' -delete
-          zip -r -9 SenseHome-unsigned.ipa Payload
-          ls -lh SenseHome-unsigned.ipa
+          echo "Event: $EVENT_NAME | BUILD_BOTH=$BUILD_BOTH | INCLUDE_WIDGET=$INCLUDE_WIDGET"
+
+          verify_ipa() {
+            local ipa="$1" expect_widget="$2" tmp app plist_dump sig_count
+            test -f "$ipa"
+            tmp="$(mktemp -d)"
+            unzip -q "$ipa" -d "$tmp"
+            app="$tmp/Payload/SenseHome.app"
+
+            if [ ! -f "$app/SenseHome" ]; then
+              echo "ERROR: $ipa is missing Payload/SenseHome.app/SenseHome" >&2
+              rm -rf "$tmp"
+              exit 1
+            fi
+            if [ ! -s "$app/Assets.car" ]; then
+              echo "ERROR: $ipa is missing compiled asset catalog Assets.car" >&2
+              rm -rf "$tmp"
+              exit 1
+            fi
+            plist_dump="$(plutil -p "$app/Info.plist")"
+            if ! grep -q "CFBundleIconName" <<< "$plist_dump"; then
+              echo "ERROR: $ipa Info.plist has no CFBundleIconName (app icon not compiled)" >&2
+              rm -rf "$tmp"
+              exit 1
+            fi
+            if [ "$expect_widget" = "true" ]; then
+              if [ ! -d "$app/PlugIns/SenseHomeWidget.appex" ]; then
+                echo "ERROR: $ipa is missing PlugIns/SenseHomeWidget.appex" >&2
+                rm -rf "$tmp"
+                exit 1
+              fi
+            elif [ -e "$app/PlugIns/SenseHomeWidget.appex" ]; then
+              echo "ERROR: $ipa unexpectedly contains PlugIns/SenseHomeWidget.appex" >&2
+              rm -rf "$tmp"
+              exit 1
+            fi
+            sig_count="$(find "$tmp" -type d -name '_CodeSignature' | wc -l | tr -d ' ')"
+            if [ "$sig_count" != "0" ]; then
+              echo "ERROR: $ipa still contains _CodeSignature directories" >&2
+              rm -rf "$tmp"
+              exit 1
+            fi
+            if [ -n "$(find "$tmp" -name 'embedded.mobileprovision' -print -quit)" ]; then
+              echo "ERROR: $ipa still contains embedded.mobileprovision" >&2
+              rm -rf "$tmp"
+              exit 1
+            fi
+            rm -rf "$tmp"
+            echo "Verified $ipa: SenseHome binary, Assets.car, CFBundleIconName, unsigned, widget=$expect_widget"
+            ls -lh "$ipa"
+            shasum -a 256 "$ipa"
+          }
+
+          build_variant() {
+            local output="$1" expect_widget="$2" derived="$3" app
+            rm -rf "$derived" Payload
+            rm -f "$output"
+            xcodebuild build -project SenseHome.xcodeproj -scheme SenseHome -configuration Release -sdk iphoneos -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=NO
+            app="$derived/Build/Products/Release-iphoneos/SenseHome.app"
+            test -d "$app"
+            mkdir -p Payload
+            cp -R "$app" Payload/SenseHome.app
+            if [ "$expect_widget" = "true" ]; then
+              if [ ! -d Payload/SenseHome.app/PlugIns/SenseHomeWidget.appex ]; then
+                echo "ERROR: expected SenseHomeWidget.appex in $output build" >&2
+                exit 1
+              fi
+            elif [ -e Payload/SenseHome.app/PlugIns/SenseHomeWidget.appex ]; then
+              echo "ERROR: widget extension unexpectedly present in $output build" >&2
+              exit 1
+            fi
+            find Payload -type d -name '_CodeSignature' -prune -exec rm -rf {} +
+            find Payload -name 'embedded.mobileprovision' -delete
+            zip -r -9 "$output" Payload > /dev/null
+            rm -rf Payload
+            verify_ipa "$output" "$expect_widget"
+          }
+
+          if [ "$BUILD_BOTH" = "true" ]; then
+            echo "==> Building full project (with widget) -> SenseHome-unsigned.ipa"
+            build_variant "SenseHome-unsigned.ipa" "true" "build"
+            echo "==> Switching to project-nowidget.yml (runner workspace only, never committed)"
+            cp project-nowidget.yml project.yml
+            xcodegen generate
+            echo "==> Building no-widget variant -> SenseHome-nowidget-unsigned.ipa"
+            build_variant "SenseHome-nowidget-unsigned.ipa" "false" "build-nowidget"
+          elif [ "$INCLUDE_WIDGET" = "true" ]; then
+            echo "==> Building full project (with widget) -> SenseHome-unsigned.ipa"
+            build_variant "SenseHome-unsigned.ipa" "true" "build"
+          else
+            echo "==> Switching to project-nowidget.yml (runner workspace only, never committed)"
+            cp project-nowidget.yml project.yml
+            xcodegen generate
+            echo "==> Building no-widget variant -> SenseHome-unsigned.ipa"
+            build_variant "SenseHome-unsigned.ipa" "false" "build"
+          fi
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
@@ -100,8 +202,17 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+      - name: Upload no-widget unsigned IPA artifact
+        if: ${{ hashFiles('SenseHome-nowidget-unsigned.ipa') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: SenseHome-nowidget-unsigned-ipa
+          path: SenseHome-nowidget-unsigned.ipa
+          retention-days: 30
+          if-no-files-found: error
+
       - name: Publish GitHub Release for version tags
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: SenseHome-unsigned.ipa
+          files: "*.ipa"

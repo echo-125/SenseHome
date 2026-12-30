@@ -96,6 +96,52 @@ protocol WeatherProvider {
     func searchCities(query: String) async throws -> [CitySearchResult]
 }
 
+enum WeatherLocationMode: String, Codable {
+    case gps
+    case manual
+}
+
+struct SavedCoordinate: Codable, Equatable {
+    var latitude: Double
+    var longitude: Double
+}
+
+struct WeatherSettings: Codable, Equatable {
+    var mode: WeatherLocationMode
+    var manualCity: CitySearchResult?
+    var lastGPSCoordinate: SavedCoordinate?
+    var lastGPSName: String?
+    var refreshIntervalMinutes: Int
+    var customWeatherURL: String
+    var cachedWeather: OutdoorWeather?
+
+    init(mode: WeatherLocationMode = .gps, manualCity: CitySearchResult? = nil,
+         lastGPSCoordinate: SavedCoordinate? = nil, lastGPSName: String? = nil,
+         refreshIntervalMinutes: Int = 15, customWeatherURL: String = "",
+         cachedWeather: OutdoorWeather? = nil) {
+        self.mode = mode
+        self.manualCity = manualCity
+        self.lastGPSCoordinate = lastGPSCoordinate
+        self.lastGPSName = lastGPSName
+        self.refreshIntervalMinutes = refreshIntervalMinutes
+        self.customWeatherURL = customWeatherURL
+        self.cachedWeather = cachedWeather
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            mode: try c.decodeIfPresent(WeatherLocationMode.self, forKey: .mode) ?? .gps,
+            manualCity: try c.decodeIfPresent(CitySearchResult.self, forKey: .manualCity),
+            lastGPSCoordinate: try c.decodeIfPresent(SavedCoordinate.self, forKey: .lastGPSCoordinate),
+            lastGPSName: try c.decodeIfPresent(String.self, forKey: .lastGPSName),
+            refreshIntervalMinutes: max(1, try c.decodeIfPresent(Int.self, forKey: .refreshIntervalMinutes) ?? 15),
+            customWeatherURL: try c.decodeIfPresent(String.self, forKey: .customWeatherURL) ?? "",
+            cachedWeather: try c.decodeIfPresent(OutdoorWeather.self, forKey: .cachedWeather)
+        )
+    }
+}
+
 enum WeatherError: LocalizedError {
     case invalidURL
     case httpStatus(Int)

@@ -50,7 +50,10 @@ struct ComfortStatus {
     let face: String
     let advice: String
 
-    static func evaluate(temp: Double, humidity: Double) -> ComfortStatus {
+    static func evaluate(temp: Double?, humidity: Double?) -> ComfortStatus {
+        guard let temp, let humidity, temp.isFinite, humidity.isFinite else {
+            return ComfortStatus(word: "--", color: .secondary, face: "⏳", advice: "等待温湿度数据")
+        }
         if humidity < 35 { return ComfortStatus(word: "偏干", color: .orange, face: "😷", advice: "空气偏干，建议适当加湿") }
         if humidity > 70 { return ComfortStatus(word: "偏湿", color: .blue, face: "💧", advice: "湿度偏高，建议通风除湿") }
         if temp < 18 { return ComfortStatus(word: "偏冷", color: .cyan, face: "🥶", advice: "室内偏冷，注意添衣保暖") }
@@ -83,7 +86,8 @@ struct SignalBarsView: View {
     }
 }
 
-func batterySymbolName(_ percent: Int) -> String {
+func batterySymbolName(_ percent: Int?) -> String {
+    guard let percent else { return "battery.0" }
     switch percent {
     case 75...: return "battery.100"
     case 50..<75: return "battery.75"
@@ -92,8 +96,12 @@ func batterySymbolName(_ percent: Int) -> String {
     }
 }
 
-func deltaSummary(indoor: Double, outdoor: Double) -> String {
-    let diff = indoor - outdoor
-    if abs(diff) < 0.1 { return "室内外温度接近" }
-    return diff > 0 ? String(format: "室内比室外暖 %.1f°C", diff) : String(format: "室内比室外凉 %.1f°C", -diff)
+func formatDecimal(_ value: Double?, digits: Int = 1) -> String {
+    guard let value, value.isFinite else { return "--" }
+    return String(format: "%.\(digits)f", value)
+}
+
+func formatInt(_ value: Int?) -> String {
+    guard let value else { return "--" }
+    return String(value)
 }
