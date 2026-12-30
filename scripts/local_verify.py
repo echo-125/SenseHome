@@ -214,6 +214,10 @@ def verify_vectors() -> None:
     assert new_cfg.hex().upper() == "5501020305FD040506AA"
     assert new_cfg[:4] == cfg[:4] and new_cfg[6:] == cfg[6:]
 
+    custom_layout = hx("80FF018501")
+    assert read_int(custom_layout, 1, "<H") == 0x01FF == 511
+    assert read_int(custom_layout, 2, ">H") == 0x0185
+
     print("[OK] Cross-language vectors: PVVX / ATC1441 / BTHome v2 / PVVX GATT 0x23,0x35,0x55")
 
 

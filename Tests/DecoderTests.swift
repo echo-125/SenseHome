@@ -77,7 +77,10 @@ final class DecoderTests: XCTestCase {
 
         let bytes = Array(data)
         for length in [12, 14] {
-            XCTAssertThrowsError(try decoder.decode(data: dataPrefix(bytes, length), serviceUUID: "181A", fallbackID: "X"))
+            let source = length == 14 ? bytes + [0x00] : bytes
+            let payload = Data(source.prefix(length))
+            XCTAssertEqual(payload.count, length)
+            XCTAssertThrowsError(try decoder.decode(data: payload, serviceUUID: "181A", fallbackID: "X"))
         }
         XCTAssertFalse(decoder.canDecode(serviceData: ["181A": dataPrefix(bytes, 12)], localName: nil))
         XCTAssertFalse(decoder.canDecode(serviceData: ["181A": dataPrefix(bytes + [0x00], 14)], localName: nil))
@@ -163,7 +166,7 @@ final class DecoderTests: XCTestCase {
         XCTAssertEqual(CustomFieldType.UInt8.read(data: data, offset: 1), 255)
         XCTAssertEqual(CustomFieldType.Int16BE.read(data: data, offset: 2), 0x0185)
         XCTAssertEqual(CustomFieldType.Int16LE.read(data: data, offset: 3), 0x0185)
-        XCTAssertEqual(CustomFieldType.UInt16LE.read(data: data, offset: 1), 0xFF01)
+        XCTAssertEqual(CustomFieldType.UInt16LE.read(data: data, offset: 1), 0x01FF)
         XCTAssertEqual(CustomFieldType.UInt16BE.read(data: data, offset: 2), 0x0185)
 
         XCTAssertNil(CustomFieldType.Int16BE.read(data: data, offset: 4))
