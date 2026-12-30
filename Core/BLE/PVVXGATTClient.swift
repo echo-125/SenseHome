@@ -415,7 +415,7 @@ final class PVVXGATTClient: NSObject, ObservableObject, CBCentralManagerDelegate
             statusText = "特征值发现失败"
             return
         }
-        guard let char = service.characteristics.first(where: { $0.uuid == characteristicUUID }) else {
+        guard let char = service.characteristics?.first(where: { $0.uuid == characteristicUUID }) else {
             errorMessage = "未找到数据特征值 (0x1F1F)"
             statusText = "未找到特征值"
             return
